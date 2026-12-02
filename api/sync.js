@@ -1,4 +1,4 @@
-// 기기 사이에 데이터를 맞추기 위한 저장소. 지금은 식품 재고만 쓴다.
+// 기기 사이에 데이터를 맞추기 위한 저장소. 식품 재고와, 서버 판정(opBrief)용 관심종목 사본을 둔다.
 // GET  /api/sync?key=foods  → { data, updatedAt }
 // POST /api/sync?key=foods  → 본문(JSON 배열)을 그대로 저장
 // kis.js의 토큰 캐시와 같은 Upstash를 쓰지만, 이쪽은 만료 없이 보관해야 하므로 저장 함수를 따로 둔다.
@@ -7,7 +7,8 @@ const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL
 const KV_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
 
 // 아무 키나 쓰지 못하게 막는다. 새 동기화 대상을 늘릴 때 여기에 추가한다.
-const ALLOWED = ["foods", "fdLog"];
+// watchStocks: 서버 opBrief(api/kis.js)가 읽는 관심종목 사본. 원본은 대시보드 localStorage
+const ALLOWED = ["foods", "fdLog", "watchStocks"];
 const PREFIX = "dash_";
 
 async function kvGetRaw(key) {
@@ -27,16 +28,8 @@ async function kvSetRaw(key, val) {
   if (!r.ok) throw new Error("KV 저장 실패 " + r.status);
 }
 
-// kis.js와 같은 정책: DASH_TOKEN이 없으면 통과시켜 환경변수를 넣기 전에도 동작한다.
-function authFailed(req) {
-  const want = process.env.DASH_TOKEN || "";
-  if (!want) return false;
-  const got = String(req.headers["x-dash-token"] || "");
-  if (got.length !== want.length) return true;
-  let diff = 0;
-  for (let i = 0; i < want.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
-  return diff !== 0;
-}
+// 접근 검사는 kis.js와 공용(lib/dash-auth.js). 읽기 전용 토큰은 이 저장소를 읽지도 쓰지도 못한다
+const { rejectByAuth } = require("../lib/dash-auth.js");
 
 function readBody(req) {
   if (req.body !== undefined && req.body !== null) {
@@ -57,8 +50,7 @@ module.exports = async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
 
   try {
-    if (authFailed(req))
-      return res.status(401).json({ error: "접근 토큰이 필요합니다.", needToken: true });
+    if (rejectByAuth(req, res, null)) return;
     if (!KV_URL || !KV_TOKEN)
       return res.status(503).json({ error: "저장소(KV)가 연결되지 않았습니다. Vercel Storage를 확인하세요." });
 

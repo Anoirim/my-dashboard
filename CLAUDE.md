@@ -8,7 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - `index.html` — HTML/CSS/JS 전부를 담은 단일 파일 (약 3,800줄). Chart.js만 CDN(cdnjs) 로드
 - `api/kis.js` — KIS(한국투자증권) OpenAPI 프록시 + 한국은행 ECOS·Google 뉴스 RSS 중계. CommonJS 핸들러 1개 (약 600줄)
-- `api/sync.js` — 기기 사이 데이터 저장소(Upstash KV). 지금은 식품 재고만 쓴다 (`### 식품 재고 동기화`)
+- `api/sync.js` — 기기 사이 데이터 저장소(Upstash KV). 식품 재고(`### 식품 재고 동기화`)와 서버 판정용 관심종목 사본(`### 전날 판정 요약`)
+- `op-judge.js` — 시초가 판정 계산(`OP_RULES`·`opJudge`·`longDownTrend`). 화면은 `<script src>`, 서버는 `require`로 같이 쓴다
+- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
+- `tests/` — `node tests/<이름>.test.js`로 실행하는 단위 테스트(외부 패키지 없음)
 - `manifest.json` · `sw.js` · `icon.svg` — 홈 화면에 추가(PWA)용. 서비스 워커는 **캐시를 두지 않는다**(`sw.js` 주석). 배포한 새 코드가 바로 보여야 하기 때문이다. `icon.svg`는 XML이라 주석 안에 `--`를 쓰면 파싱이 깨진다
 
 줄 수가 계속 늘고 있으므로 위치는 줄 번호가 아니라 **함수명·블록 주석으로 찾을 것**.
@@ -75,10 +78,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `equitySnap` | 자산 추이 오늘 스냅샷 |
 | `btRace` | 과거 검증 "손절·목표 먼저 닿은 쪽" 설정 `{on, stop(%), rr(목표 = 손절 폭 ×), fee(%), tax(%)}` |
 | `btSummary` | 마지막 과거 검증 요약(신호별·매도 시점별 평균). 시초가 판정의 "오늘 판단" 줄이 읽는다 |
-| `watchStocks`, `opFlatPct` | 시초가 30분 판정의 관심종목 `[{code, name}]`, "변동 없음" 기준 %(기본 1) |
+| `watchStocks`, `opFlatPct` | 시초가 30분 판정의 관심종목 `[{code, name}]`, "변동 없음" 기준 %(기본 1). `watchStocks`는 저장할 때마다 서버 사본(KV `dash_watchStocks`)도 올린다(`saveWatch`→`watchPush`, `reloadAll`에도) |
 | `condSeq` | 마감 전 후보 카드가 쓰는 HTS 조건검색 조건 번호 |
 | `curDept` | 선택한 부서 탭 |
 | `dashToken`, `finnhubKey` | 프록시 접근 토큰, Finnhub API 키 |
+
+서버(Upstash KV) 키 — localStorage가 아니라 백업에 들어가지 않는다(다시 올리거나 다시 계산하면 되는 데이터):
+
+| 키 | 내용 |
+|---|---|
+| `dash_foods`, `dash_fdLog` | 식품 재고 동기화(만료 없음) |
+| `dash_watchStocks` | 관심종목 사본 `{data:[{code,name}], updatedAt}`(만료 없음). 원본은 localStorage `watchStocks` |
+| `dash_op_YYYYMMDD` | opBrief 날짜별 판정 캐시 `{date, flatPct, items:{코드: 판정}}`(40일 만료). 전 종목 성공한 날만 저장 |
+| `kis_token_*` | KIS 접근 토큰 캐시(`kis.js` `kvSet`, 만료 있음) |
 
 날짜가 바뀌는 것은 `/* ===== 날짜 바뀜 감지 ===== */`의 `applyNewDay()`가 1분 간격 + 탭 복귀 시 처리한다. 날짜에 따라 달라지는 화면을 추가하면 여기서도 다시 그려야 한다.
 
@@ -166,6 +178,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **주식 분석 카드와는 합치지 않고 연결만 한다**(한 종목 깊게 vs 여러 종목 비교, 해외는 분봉 없음, 5초 갱신 vs 하루 1회). 칩·결과 종목명 → `analyzeHolding(code)`(보유종목 표와 같은 함수)로 주식 분석 조회, 주식 분석 → "☆ 관심종목 추가"(`toggleWatchFromStock`, 이름은 마지막 전체 조회의 `lastStockKR`). 별 표시는 `renderWatch()`가 `renderStockWatchBtn()`까지 불러 맞춘다
 - `renderStockWatchBtn()`은 초기화 때 `onMarketChange()`에서 불린다. `watchStocks`가 뒤 블록에 선언돼 있어 `lastStockKR`이 없으면 먼저 돌아가야 한다(TDZ)
 
+### 전날 판정 요약 (`action=opBrief`, `lib/op-brief.js`)
+
+봇(투자팀·실루페)이 아침에 읽는 서버 판정. 대시보드 판정은 버튼식이라 누르지 않은 날은 기록이 없어서 서버가 직접 계산한다.
+
+- 판정은 화면과 같은 `op-judge.js`. 화면 `judgeOpen`과 같게: 09:30 분봉이 비면 10:30으로 다시(`openMinutes` = 화면 `fetchOpenMinutes`), 7번은 판정 날짜까지 183일 일봉. 판정 계산을 고치면 `op-judge.js` 한 곳만 고친다(`tests/op-judge.test.js`가 옮기기 전 화면 판정과 같은지 본다)
+- 전 거래일·그 전 거래일은 코스피 지수 일봉(`getIndex`)에서 오늘(KST) 이전 마지막 두 날. `HOLIDAYS`가 필요 없다
+- 관심종목은 KV `dash_watchStocks`(대시보드가 `/api/sync?key=watchStocks`로 올림). 병합하지 않고 마지막에 저장한 기기 목록이 이긴다. 열 때 서버 목록이 다르면 `opSrv`에 "서버 목록과 다름"만 표시(`watchCheckServer`, 스크립트 맨 끝)
+- 날짜별 KV `dash_op_YYYYMMDD` 캐시: 전 종목이 성공한 날만 저장(KIS 실패·빈 일봉이 섞이면 저장 안 함 — 실패를 빈 결과로 저장하지 않는다는 `getMinutes`와 같은 이유). `flat`이 다르면 다시 계산, 관심종목이 늘면 새 종목만 계산해 합친다. 7번용 일봉은 종목당 1번
+- 응답은 HTTP 200 + `status`(`ok`/`partial`/`kis_fail`/`no_market`/`no_watch`/`no_store`), 토큰 틀림만 401. "사라·팔라"는 쓰지 않는다
+- KV 저장은 Upstash에 JSON 배열 명령을 본문으로 보낸다(`kvCmd`). `kvSet`은 값을 URL 경로에 넣는 토큰용
+- `module.exports.config={maxDuration:60}` — CommonJS에서 Vercel이 읽는지는 검증 필요(fluid compute면 기본 300초)
+- **읽기 전용 토큰** `DASH_READ_TOKEN`(`lib/dash-auth.js`): `READ_ACTIONS`(opBrief·balance·trades·realized)만 허용, 나머지 동작과 `/api/sync`는 403. 허용 목록이라 새 action은 기본 거부. 단위 테스트 `tests/dash-auth.test.js`
+
 ### 시초가 판정 백테스트 (`/* ===== 시초가 판정 백테스트 (과거 검증) ===== */`)
 
 시초가 판정 카드의 "과거 검증" 접는 칸. 관심종목을 기간(1·3·6·12개월) 동안 날마다 판정해 **09:30 매수 → 그날 종가 매도** 수익률(비용 차감)을 규칙별로 모은다(사용자 결정).
@@ -224,10 +249,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `index` → 지수 일봉(`code`, 기본 `0001` 코스피)
 - `macro` → 한국은행 ECOS 금리·환율(`ECOS_KEY` 필요, KIS 토큰 불필요)
 - `news` → Google 뉴스 RSS 검색(`q`, `limit` 최대 30)
+- `opBrief` → 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장(`### 전날 판정 요약`). 주문 동작은 없다
 
 종목코드는 영문이 섞인 6자리(`/^[0-9A-Z]{6}$/`, 예: `0117V0`)까지 허용한다.
 
-**접근 토큰**: Vercel에 `DASH_TOKEN`을 설정하면 `x-dash-token` 헤더가 같은 요청만 통과한다(`authFailed`, 미설정이면 전부 통과). 프론트는 `dashToken`을 저장해 `kisFetch()`가 헤더로 붙인다. 쿼리스트링으로 받지 않는다.
+**접근 토큰**: Vercel에 `DASH_TOKEN`을 설정하면 `x-dash-token` 헤더가 같은 요청만 통과한다(`lib/dash-auth.js` `rejectByAuth`, 미설정이면 전부 통과). `DASH_READ_TOKEN`과 같으면 읽기 동작만 통과. 프론트는 `dashToken`을 저장해 `kisFetch()`가 헤더로 붙인다. 쿼리스트링으로 받지 않는다.
 
 토큰은 **앱키별로** 2단 캐시(프로세스 메모리 `tokenCaches` + Vercel KV). KV에는 `{token, exp}` JSON으로 만료 시각까지 넣어, 다른 인스턴스가 읽어도 남은 수명만큼만 메모리에 둔다(예전 형식인 토큰 문자열은 5분만). KIS 토큰은 24h 유효하므로 매 호출 발급하면 안 된다. KV 미설정 시에도 메모리 캐시로 동작한다.
 

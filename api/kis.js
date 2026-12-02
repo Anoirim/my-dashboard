@@ -6,6 +6,8 @@
 //   cond 조건검색 목록 · condResult(seq) 조건검색 결과 (KIS_HTS_ID 필요)
 //   balance 잔고 · trades(from,to) 체결내역 · realized(from,to) 일별 실현손익 · index(code) 지수 일봉
 //   macro(stat,item | kind=list/items) 한국은행 ECOS · news(q) 구글 뉴스 RSS
+//   opBrief(flat) 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장(lib/op-brief.js)
+// 주문 기능은 없다(조회 전용). 읽기 전용 토큰(DASH_READ_TOKEN)은 lib/dash-auth.js의 READ_ACTIONS만 쓸 수 있다
 
 const IS_MOCK = /^(mock|vts|모의)$/i.test(process.env.KIS_ENV || "");
 const BASE = IS_MOCK
@@ -624,16 +626,20 @@ async function getRealized(from, to) {
   return { days, rawKeys: diag.rawKeys, raw1: diag.raw1, from, to, periods, errors: errors.length ? errors : null };
 }
 
-// 공유 토큰 검사. DASH_TOKEN 미설정이면 통과시켜, 환경변수를 넣기 전에도 대시보드가 동작한다.
-// 토큰은 헤더로만 받는다(쿼리스트링은 브라우저 히스토리·서버 로그에 남는다).
-function authFailed(req) {
-  const want = process.env.DASH_TOKEN || "";
-  if (!want) return false;
-  const got = String(req.headers["x-dash-token"] || "");
-  if (got.length !== want.length) return true;
-  let diff = 0; // 길이가 같을 때는 앞부분만 비교해 시간차가 새지 않도록 전체를 훑는다
-  for (let i = 0; i < want.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
-  return diff !== 0;
+// 접근 검사는 sync.js와 공용(lib/dash-auth.js). DASH_TOKEN 미설정이면 통과, DASH_READ_TOKEN은 읽기 동작만
+const { rejectByAuth } = require("../lib/dash-auth.js");
+const { buildOpBrief } = require("../lib/op-brief.js");
+
+// Upstash 명령을 JSON 배열 본문으로 보낸다. 판정 캐시는 값이 길어 URL 경로(kvSet)에 넣지 않는다
+async function kvCmd(args) {
+  const r = await fetch(KV_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${KV_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify(args),
+  });
+  const j = await r.json();
+  if (!r.ok || j.error) throw new Error("KV " + (j.error || r.status));
+  return j.result;
 }
 
 module.exports = async function handler(req, res) {
@@ -641,11 +647,22 @@ module.exports = async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Headers", "x-dash-token");
   if (req.method === "OPTIONS") return res.status(204).end();
   try {
-    if (authFailed(req))
-      return res.status(401).json({ error: "접근 토큰이 필요합니다.", needToken: true });
+    const action = String(req.query.action || "price");
+    if (rejectByAuth(req, res, action)) return;
     if (!process.env.KIS_APPKEY || !process.env.KIS_APPSECRET)
       return res.status(500).json({ error: "환경변수(KIS_APPKEY/KIS_APPSECRET)가 설정되지 않았습니다." });
-    const action = String(req.query.action || "price");
+
+    // 관심종목(KV 사본)의 전 거래일·그 전 거래일 시초가 판정. HTTP는 200이고 status로 구분한다(lib/op-brief.js)
+    if (action === "opBrief") {
+      const flat = Number(req.query.flat);
+      res.status(200).json(await buildOpBrief({
+        hasKv: !!(KV_URL && KV_TOKEN),
+        kvGet: (k) => kvCmd(["GET", k]),
+        kvSet: (k, v, ex) => kvCmd(["SET", k, v, "EX", String(ex)]),
+        getIndex, getDaily, getMinutes, sleep, today,
+      }, { flat: flat > 0 ? flat : 1 }));
+      return;
+    }
 
     // 잔고조회는 종목코드 불필요
     if (action === "balance") { res.status(200).json(await getBalance()); return; }
@@ -735,3 +752,5 @@ module.exports = async function handler(req, res) {
     res.status(500).json({ error: e.message });
   }
 };
+// opBrief 첫 계산은 관심종목마다 KIS를 여러 번 불러 수십 초가 걸릴 수 있다(검증 필요: CommonJS에서 이 설정을 읽는지)
+module.exports.config = { maxDuration: 60 };
