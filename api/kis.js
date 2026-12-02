@@ -122,7 +122,7 @@ async function getDaily(symbol, from, to) {
     (j.output2 || []).forEach((x) => {
       if (x.stck_bsop_date && x.stck_clpr)
         map[x.stck_bsop_date] = { date: x.stck_bsop_date, close: num(x.stck_clpr), vol: num(x.acml_vol),
-          open: num(x.stck_oprc), low: num(x.stck_lwpr) }; // open·low는 과거 검증의 손절 계산이 쓴다
+          open: num(x.stck_oprc), low: num(x.stck_lwpr), high: num(x.stck_hgpr) }; // open·low·high는 과거 검증의 손절·목표 계산이 쓴다
     });
   }
   const candles = Object.keys(map).sort().map((k) => map[k]); // 과거→최근

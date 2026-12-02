@@ -468,6 +468,15 @@
           </select>
           <span id="btStat" class="hint" style="margin:0"></span>
         </div>
+        <div class="row" style="margin:0 0 8px;align-items:center;gap:10px">
+          <label class="hint" style="margin:0;display:flex;align-items:center;gap:6px" title="09:30에 산 뒤 손절가·목표가 중 어느 쪽에 먼저 닿았는지 1분봉으로 셉니다. 분봉을 더 받아서 처음에는 오래 걸립니다">
+            <input type="checkbox" id="brOn" style="width:16px;height:16px;margin:0" onchange="setBtRace('on',this.checked)">손절·목표 먼저 닿은 쪽도 계산</label>
+          <label class="hint" style="margin:0;display:flex;align-items:center;gap:4px">손절 −<input type="number" id="brStop" min="0.1" step="0.1" style="width:64px" onchange="setBtRace('stop',this.value)" title="09:30 가격에서 이만큼 내리면 손절">%</label>
+          <label class="hint" style="margin:0;display:flex;align-items:center;gap:4px">목표 = 손절 폭 ×<input type="number" id="brRr" min="0.1" step="0.1" style="width:64px" onchange="setBtRace('rr',this.value)" title="1이면 손절 폭과 같은 만큼 오르면 목표(1R)"></label>
+          <label class="hint" style="margin:0;display:flex;align-items:center;gap:4px">수수료(매수·매도 각각)<input type="number" id="brFee" min="0" step="0.001" style="width:72px" onchange="setBtRace('fee',this.value)">%</label>
+          <label class="hint" style="margin:0;display:flex;align-items:center;gap:4px">매도 거래세<input type="number" id="brTax" min="0" step="0.01" style="width:64px" onchange="setBtRace('tax',this.value)">%
+            <small style="color:#f5a623" title="2026년 0.20%는 언론 보도 기준이며 기획재정부 원문은 확인하지 않았습니다">원문 확인 필요</small></label>
+        </div>
         <div id="btOut"></div>
         <div class="hint">
           메모의 규칙이 실제로 돈이 됐는지 매기는 성적표입니다. 관심종목을 지난 기간 동안 날마다 판정해, 그날 09:30에 사서 종가(또는 다음 날 종가)에 팔았다면(수수료·세금 뺌) 어땠는지 모아 평소(모든 날)와 비교합니다.
@@ -755,6 +764,7 @@ function reloadAll(){
   watchStocks=JSON.parse(localStorage.getItem("watchStocks")||"[]");
   opFlatPct=+localStorage.getItem("opFlatPct")||1;
   btSum=JSON.parse(localStorage.getItem("btSummary")||"null"); renderOpBasis(); renderOpList();
+  btRaceP={...BR_DEFAULT,...JSON.parse(localStorage.getItem("btRace")||"{}")}; renderBtRaceCfg();
   condSeq=localStorage.getItem("condSeq")||"";
   eyeWaitSec=+localStorage.getItem("eyeWaitSec")||EYE_WAIT_DEFAULT;
   eyeGapSec=+localStorage.getItem("eyeGapSec")||EYE_GAP_DEFAULT;
@@ -4182,6 +4192,153 @@ async function btStopScan(code,date,o,t1){
   try{await idbSet(key,{p:0});}catch(e){}
   return 0;
 }
+
+/* ===== 과거 검증 — 손절·목표 중 먼저 닿은 쪽 =====
+   (2026-12-03 개발팀 지시·주인 승인, 근거: 옵시디안 "클로드 단타 스킬 — 한국 증시 적용 검토" 3절 1번)
+   - 09:30 가격에 사서 손절가(−stop%)·목표가(+stop%×rr)를 정해 두고, 09:30 뒤 1분봉을 순서대로 보며 먼저 닿은 쪽을 센다. 그날 안에서만 본다
+   - 한 봉의 시가가 이미 손절가 아래(위)면 그 봉에서 손절(목표)이 먼저다. 시가가 둘 사이인데 한 봉 안에서 둘 다 닿으면 순서를 알 수 없어 "both"로 따로 센다
+   - 손절가를 건너뛴 경우(봉 시가 < 손절가)는 그 시가에 팔린 것으로 보고, 원인을 추정한다(btSkipCause). VI·상하한가 여부는 분봉에 없어 모두 추정이다
+   - 09:00 동시호가 시가 갭은 09:30에 사서 그날 안에서만 보므로 해당되지 않는다
+   - 분봉은 2시간(120봉) 묶음으로 btm_<코드>_<날짜>_<끝시각>에 저장해 손절·목표 값을 바꿔도 다시 받지 않는다. 일봉 고가·저가가 둘 다 안 닿으면 받지 않는다
+   - 비용(수수료·거래세)은 이 칸의 설정값을 쓴다(btRaceP). 결과에는 매도 가격 비율만 저장해 비용을 바꾸면 다시 받지 않고 다시 그린다 */
+const BR_DEFAULT={on:false,stop:2,rr:1,fee:0.015,tax:0.2};
+let btRaceP={...BR_DEFAULT,...JSON.parse(localStorage.getItem("btRace")||"{}")};
+const BR_VI_GAP_MIN=2;    // 직전 체결과 이 분 이상 빈 뒤 손절가를 건너뛰면 VI(단일가 2분) 추정
+const BR_LIMIT_NEAR=0.005; // 전날 종가 × 0.7(하한가)에서 이 비율 안이면 하한가 추정(호가 단위 반올림 차이)
+const BR_SKIP={limit:"하한가 추정",vi:"VI 추정",close:"장 마감 동시호가",gap:"그 밖의 갭"};
+function renderBtRaceCfg(){
+  $("brOn").checked=!!btRaceP.on; $("brStop").value=btRaceP.stop; $("brRr").value=btRaceP.rr;
+  $("brFee").value=btRaceP.fee; $("brTax").value=btRaceP.tax;
+}
+function setBtRace(k,v){
+  if(k==="on")btRaceP.on=!!v;
+  else{
+    const n=+v;
+    if(!(n>=0)||((k==="stop"||k==="rr")&&!(n>0))){renderBtRaceCfg();return;}
+    btRaceP[k]=n;
+  }
+  localStorage.setItem("btRace",JSON.stringify(btRaceP)); autoSaveFile();
+  if(btLast)renderBacktest(btLast.days,btLast.info); // 비용은 바로 다시 계산, 손절·목표는 다시 실행하라고 알린다
+}
+renderBtRaceCfg();
+const brMin=t=>+t.slice(0,2)*60+ +t.slice(2,4);
+// 손절가를 건너뛴 봉의 원인 추정. prevTime: 직전 봉 시각, lowLimit: 하한가(전날 종가 × 0.7, 없으면 0)
+function btSkipCause(b,prevTime,lowLimit){
+  if(lowLimit>0&&b.open<=lowLimit*(1+BR_LIMIT_NEAR))return "limit";
+  if(b.time>="152000")return "close";
+  if(prevTime&&brMin(b.time)-brMin(prevTime)>=BR_VI_GAP_MIN)return "vi";
+  return "gap";
+}
+// 1분봉(과거→최신, 진입 봉 뒤부터)에서 먼저 닿은 쪽. x = 매도 가격 ÷ 진입가(none이면 null — 그날 종가로 판다)
+// prevTime: 진입 봉 시각(첫 봉의 빈 시간 계산용)
+function btRace(bars,entry,stop,target,prevTime,lowLimit){
+  for(const b of bars){
+    if(b.open<=stop)return {hit:"stop",time:b.time,x:b.open/entry,skip:b.open<stop?btSkipCause(b,prevTime,lowLimit):null};
+    if(b.open>=target)return {hit:"target",time:b.time,x:target/entry}; // 위로 건너뛰면 더 받지만 목표가로 보수적으로 센다
+    const hs=b.low<=stop, ht=b.high>=target;
+    if(hs&&ht)return {hit:"both",time:b.time,x:null};
+    if(hs)return {hit:"stop",time:b.time,x:stop/entry,skip:null};
+    if(ht)return {hit:"target",time:b.time,x:target/entry};
+    prevTime=b.time;
+  }
+  return {hit:"none",x:null};
+}
+// 진입가 대비 매도 가격 비율(x)의 수익률(%). 수수료는 매수·매도 각각, 거래세는 매도에만(ETF 면제). fee·tax는 % 값
+function btRaceRet(x,fee,tax,etf){
+  const f=fee/100, t=etf?0:tax/100;
+  return (x*(1-f-t)-(1+f))/(1+f)*100;
+}
+// 손익분기 승률(%) = 손절 손실 ÷ (목표 이익 + 손절 손실). 목표에 닿아도 비용을 못 넘으면 null(어떤 승률로도 본전 불가)
+function btBreakeven(win,loss){
+  if(!(win>0))return null;
+  const l=Math.max(0,-loss);
+  return l/(win+l)*100;
+}
+// 2시간 묶음 분봉(캐시 우선). 받지 못하면 null. 빈 묶음은 저장하지 않는다(일시 오류를 빈 날로 굳히지 않게)
+async function btMinChunk(code,date,from,end){
+  const key=`btm_${code}_${date}_${end}`;
+  try{const v=await idbGet(key); if(v&&v.length)return v;}catch(e){}
+  await new Promise(ok=>setTimeout(ok,200)); // KIS 초당 호출 제한
+  const j=await kisFetch(`?action=minute&symbol=${code}&date=${date}&hour=${end}&count=120`);
+  if(j.error)return null;
+  const cs=(j.candles||[]).filter(c=>c.time>from&&c.time<=end).map(c=>({time:c.time,open:c.open,high:c.high,low:c.low,close:c.close}));
+  if(cs.length){try{await idbSet(key,cs);}catch(e){}}
+  return cs;
+}
+// 하루치 경주. d: btDay 결과, hi·lo: 그날 일봉 고가·저가, prevClose: 전날 종가. 분봉을 받지 못하면 null
+async function btRaceDay(code,date,d,hi,lo,prevClose,p){
+  const stop=d.last*(1-p.stop/100), target=d.last*(1+p.stop*p.rr/100);
+  if(lo>stop&&hi<target)return {hit:"none",x:null};
+  const late=+d.t1.slice(0,2)-9, lowLimit=prevClose>0?prevClose*0.7:0;
+  let from=d.t1, prevTime=d.t1;
+  for(const hh of [11,13,15]){
+    const end=String(hh+late).padStart(2,"0")+"3000";
+    const cs=await btMinChunk(code,date,from,end);
+    if(cs===null)return null;
+    const r=btRace(cs,d.last,stop,target,prevTime,lowLimit);
+    if(r.hit!=="none")return r;
+    if(cs.length)prevTime=cs[cs.length-1].time;
+    from=end;
+  }
+  return {hit:"none",x:null};
+}
+// 경주 결과 집계. 승률 = 목표 먼저 ÷ (목표 먼저 + 손절 먼저). 손익분기는 손절·목표 가격에 정확히 팔렸을 때 기준
+function btRaceStats(src,p){
+  const list=src.filter(d=>d.race);
+  if(!list.length)return null;
+  const s={n:list.length,target:0,stop:0,none:0,both:0,skip:{limit:0,vi:0,close:0,gap:0},sum:0,cnt:0,be:0,beN:0};
+  const tx=1+p.stop*p.rr/100, sx=1-p.stop/100;
+  for(const d of list){
+    const r=d.race;
+    s[r.hit]++;
+    if(r.skip)s.skip[r.skip]++;
+    const w=btRaceRet(tx,p.fee,p.tax,d.etf), l=btRaceRet(sx,p.fee,p.tax,d.etf), b=btBreakeven(w,l);
+    if(b!=null){s.be+=b;s.beN++;}
+    // 한 번 평균: 닿은 쪽 가격(건너뛰면 그 봉 시가), 둘 다 안 닿으면 그날 종가. 같은 분봉 둘 다는 알 수 없어 뺀다
+    const x=r.hit==="none"?d.closeX:r.x;
+    if(x!=null){s.sum+=btRaceRet(x,p.fee,p.tax,d.etf);s.cnt++;}
+  }
+  const dec=s.target+s.stop;
+  s.dec=dec; s.win=dec?s.target/dec*100:null; s.be=s.beN?s.be/s.beN:null; s.mean=s.cnt?s.sum/s.cnt:null;
+  s.skipN=Object.values(s.skip).reduce((a,v)=>a+v,0);
+  return s;
+}
+function btRaceHtml(days){
+  const run=btLast&&btLast.raceP;
+  if(!days.some(d=>d.race)){
+    return btRaceP.on?`<div class="easy" style="margin-top:12px"><div class="easy-n">🎯 손절·목표 먼저 닿은 쪽: 켠 뒤 아직 실행하지 않았습니다. "검증 실행"을 누르세요.</div></div>`:"";
+  }
+  // 비용은 지금 설정, 손절·목표 폭은 실행할 때 값(분봉을 그 값으로 훑었으므로)
+  const p={...btRaceP,stop:run.stop,rr:run.rr};
+  const stale=run.stop!==btRaceP.stop||run.rr!==btRaceP.rr;
+  const pc=v=>v==null?"-":v.toFixed(0)+"%", sg=v=>v==null?"-":`<span class="${v>=0?"up":"down"}">${v>=0?"+":""}${v.toFixed(2)}%</span>`;
+  const td=(v,t)=>`<td style="padding:4px 6px;text-align:right"${t?` title="${t}"`:""}>${v}</td>`;
+  const rows=[["🟢 날",d=>d.rule===3||d.rule===5],["🔴 날",d=>d.rule===2||d.rule===4],["모든 날",()=>true]].map(([lb,fn])=>{
+    const s=btRaceStats(days.filter(fn),p);
+    if(!s)return `<tr><td style="padding:4px 6px">${lb}</td><td colspan="9" style="padding:4px 6px;color:var(--muted)">해당 날 없음</td></tr>`;
+    const few=s.dec<BT_MIN_N, wc=s.win!=null&&s.be!=null?(s.win>=s.be?"up":"down"):"";
+    return `<tr style="${few?"opacity:.55":""}"><td style="padding:4px 6px">${lb}${few?' <small style="color:var(--muted)">표본 적음</small>':""}</td>`+
+      td(s.n)+td(s.target)+td(s.stop)+td(s.none)+td(s.both,"한 분봉 안에서 둘 다 닿아 순서를 알 수 없음")+
+      td(`<b class="${wc}">${pc(s.win)}</b>`)+td(pc(s.be))+
+      td(s.skipN,Object.entries(s.skip).map(([k,v])=>`${BR_SKIP[k]} ${v}`).join(", "))+td(sg(s.mean))+`</tr>`;
+  });
+  const all=btRaceStats(days,p);
+  const w=btRaceRet(1+p.stop*p.rr/100,p.fee,p.tax,false), l=btRaceRet(1-p.stop/100,p.fee,p.tax,false), be=btBreakeven(w,l);
+  const sk=all.skip;
+  return `<div class="easy" style="margin-top:12px">
+    <div class="easy-title">🎯 손절·목표 중 먼저 닿은 쪽 <small style="color:var(--muted)">(09:30 매수, 손절 −${p.stop}% · 목표 +${+(p.stop*p.rr).toFixed(2)}%, 그날 안에서)</small></div>
+    ${stale?`<div class="fd-warn" style="border-color:#f5a623;background:rgba(245,166,35,.1)">손절·목표 값을 바꿨습니다. 아래는 이전 값(−${run.stop}%, ×${run.rr}) 결과이고, 새 값은 "검증 실행"을 다시 눌러야 반영됩니다.</div>`:""}
+    <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:13px"><thead><tr style="color:var(--muted)"><th></th>
+      <th style="padding:4px 6px">건수</th><th style="padding:4px 6px">목표 먼저</th><th style="padding:4px 6px">손절 먼저</th><th style="padding:4px 6px">둘 다 안 닿음</th>
+      <th style="padding:4px 6px">같은 분봉 둘 다</th><th style="padding:4px 6px" title="목표 먼저 ÷ (목표 먼저 + 손절 먼저)">실제 승률</th>
+      <th style="padding:4px 6px" title="수수료·거래세를 넣었을 때 본전이 되는 승률">손익분기 승률</th><th style="padding:4px 6px" title="손절가를 건너뛰어 더 낮은 가격에 팔린 날(원인은 추정)">손절 건너뜀</th>
+      <th style="padding:4px 6px" title="닿은 쪽 가격(건너뛰면 그 봉 시가), 안 닿으면 그날 종가에 팔았을 때. 같은 분봉 둘 다는 뺌">한 번 평균</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>
+    <div class="easy-n" style="margin-top:6px">손익분기 승률 = 손절 때 손실 ÷ (목표 때 이익 + 손절 때 손실), 둘 다 수수료·거래세를 뺀 값 — 지금 설정이면 손실 ${(-l).toFixed(2)}% ÷ (이익 ${w.toFixed(2)}% + 손실 ${(-l).toFixed(2)}%) = ${be==null?"목표가 비용도 못 넘음":be.toFixed(1)+"%"} (비용 없으면 ${(100/(1+p.rr)).toFixed(0)}%)</div>
+    <div class="easy-n" style="margin-top:4px">실제 승률이 손익분기 승률보다 낮으면 이 손절·목표로는 비용을 빼고 손해입니다. 같은 분봉 둘 다·둘 다 안 닿음은 승률에서 뺍니다.</div>
+    <div class="easy-n" style="margin-top:4px;color:var(--muted)">손절 건너뜀 ${all.skipN}건 (모두 추정): ${BR_SKIP.limit} ${sk.limit} — 봉 시가가 전날 종가×0.7 근처 · ${BR_SKIP.vi} ${sk.vi} — 직전 체결과 ${BR_VI_GAP_MIN}분 이상 빈 뒤 건너뜀(VI 단일가 2분) · ${BR_SKIP.close} ${sk.close} — 15:20 뒤 · ${BR_SKIP.gap} ${sk.gap} — 1분 사이 가격이 뜀. VI·상하한가 발동 여부는 분봉에 없어 시각·가격으로 짐작한 것입니다. 09:00 동시호가 시가는 09:30에 사서 그날 안에서만 보므로 해당 없습니다.</div>
+    <div class="easy-n" style="margin-top:4px;color:var(--muted)">비용: 수수료 ${p.fee}%(매수·매도 각각) · 매도 거래세 ${p.tax}%(ETF 면제) <span style="color:#f5a623">원문 확인 필요</span>. 손절·목표 가격은 호가 단위로 맞추지 않았습니다.</div>
+  </div>`;
+}
 // 보고 있는 매도 시점(btKey)의 수익률로 집계. 다음 날 종가가 없는 마지막 날은 빠진다
 function btStats(src){
   const list=src.filter(d=>d[btKey]!=null).map(d=>({...d,ret:d[btKey]}));
@@ -4271,6 +4428,7 @@ function renderBacktest(days,info){
       ${btSellCompare(days)}
       <div class="easy-n" style="margin-top:8px;color:#f5a623">※ 과거 결과이고 앞으로도 같다는 보장은 없습니다. 사고팔지는 직접 정하세요.</div>
     </div>
+    ${btRaceHtml(days)}
     <details class="fd-sec"><summary>자세히 보기 (숫자 표)</summary>
       <div class="hint" style="margin-top:4px">${info}</div>`+
     tbl([...rules, btRowHtml("<b>모든 날 (기준선)</b>",all,null)])+
@@ -4305,7 +4463,8 @@ async function runBacktest(){
   const start=ymd(new Date(now.getFullYear(),now.getMonth()-months,now.getDate()));
   const from=ymd(new Date(now.getFullYear(),now.getMonth()-months,now.getDate()-183)); // 7번용 60일선+20거래일 여유
   const list=watchStocks.slice();
-  const days=[]; let fetched=0, failed=0, stopHit=0, stopFail=0;
+  const days=[]; let fetched=0, failed=0, stopHit=0, stopFail=0, raceFail=0;
+  const raceP=btRaceP.on?{...btRaceP}:null; // 실행 중에 값을 바꿔도 한 실행 안에서는 같은 값으로 센다
   try{
     for(let si=0;si<list.length&&!btStop;si++){
       const s=list[si];
@@ -4344,12 +4503,18 @@ async function runBacktest(){
           }
         }
         delete d.sellRet;
+        if(raceP){
+          $("btStat").textContent=`종목 ${si+1}/${list.length} · ${k+1}/${idx.length}일 · 손절·목표 확인 중 · 새로 받음 ${fetched}`;
+          d.etf=isEtfName(s.name); d.closeX=cs[i].close/d.last;
+          d.race=await btRaceDay(s.code,date,d,cs[i].high,cs[i].low,i>0?cs[i-1].close:0,raceP);
+          if(!d.race)raceFail++;
+        }
         days.push(d);
       }
     }
     const info=`관심종목 ${list.length}개 · ${start.slice(0,4)}-${start.slice(4,6)}-${start.slice(6)}부터 · 판정된 날 ${days.length}건`+
-      `${failed?` · 받지 못한 날 ${failed}건`:""} · 시초가 손절 걸린 날 ${stopHit}건${stopFail?` · 손절 확인 못 한 날 ${stopFail}건`:""}${btStop?" · 중지됨(여기까지 결과)":""} · 변동 없음 기준 ${opFlatPct}%`;
-    btLast={days,info};
+      `${failed?` · 받지 못한 날 ${failed}건`:""} · 시초가 손절 걸린 날 ${stopHit}건${stopFail?` · 손절 확인 못 한 날 ${stopFail}건`:""}${raceFail?` · 먼저 닿은 쪽 확인 못 한 날 ${raceFail}건`:""}${btStop?" · 중지됨(여기까지 결과)":""} · 변동 없음 기준 ${opFlatPct}%`;
+    btLast={days,info,raceP};
     // 중지한 결과는 일부 종목·날짜만이라 판정 카드에 넘기지 않는다
     if(!btStop&&days.length)saveBtSummary(btSummarize(days,months,list.length));
     btBusy=false;
