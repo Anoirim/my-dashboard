@@ -15,6 +15,7 @@
 <meta name="apple-mobile-web-app-title" content="대시보드">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="op-judge.js"></script>
+<script src="loss-guard.js"></script>
 <style>
   :root{
     --bg:#0f1420; --card:#1a2130; --card2:#232c3d;
@@ -150,6 +151,23 @@
   .price{font-size:32px;font-weight:700}
   .chg{font-size:14px;font-weight:600}
   .up{color:var(--accent2)} .down{color:var(--danger)}
+  /* 계좌 손실 차단 표시 (표시만, 주문은 막지 않음) */
+  .lg-band{border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:12px;font-size:13px;line-height:1.6}
+  .lg-band.ok{background:rgba(139,151,173,.08)}
+  .lg-band.near{border-color:#f5a623;background:rgba(245,166,35,.12)}
+  .lg-band.hit{border-color:var(--danger);background:rgba(255,92,114,.14)}
+  .lg-band.stale,.lg-chip.stale{opacity:.55;filter:grayscale(1)}
+  .lg-band .lg-head{font-weight:700}
+  .lg-band.near .lg-head{color:#f5a623} .lg-band.hit .lg-head{color:var(--danger)}
+  .lg-band .lg-it{white-space:nowrap;margin-right:10px}
+  .lg-it.near{color:#f5a623} .lg-it.hit{color:var(--danger);font-weight:700}
+  .lg-band details summary{cursor:pointer;color:var(--muted);font-size:12px}
+  .lg-cfg{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:8px;font-size:12px;color:var(--muted)}
+  .lg-cfg input[type=number]{width:110px;padding:3px 6px}
+  .lg-chip{margin-left:8px;white-space:nowrap;font-size:12px;font-weight:700;border-radius:20px;padding:2px 9px;border:1px solid var(--border);color:var(--muted);cursor:pointer}
+  .lg-chip.near{color:#f5a623;border-color:#f5a623} .lg-chip.hit{color:var(--danger);border-color:var(--danger)}
+  .lg-long{font-size:10px;color:var(--muted);margin-left:4px;white-space:nowrap;cursor:pointer}
+  .lg-long input{vertical-align:middle;margin:0 2px 0 0}
   .meta{color:var(--muted);font-size:12px;margin-bottom:12px}
   .apikey{margin-bottom:12px}
   .apikey input{width:100%}
@@ -433,7 +451,7 @@
     <!-- 시초가 30분 판정 -->
     <div class="card full" data-dept="research">
       <h2><span class="dot" style="background:#33d69f"></span>시초가 30분 판정
-        <span id="opStat" style="margin-left:auto;font-size:13px;color:var(--muted);font-weight:500"></span></h2>
+        <span id="opStat" style="margin-left:auto;font-size:13px;color:var(--muted);font-weight:500"></span><span id="lgChip" class="lg-chip" style="display:none" onclick="switchDept('fin')"></span></h2>
       <div class="row" style="margin-bottom:10px">
         <input type="text" id="opCode" placeholder="관심종목 코드 6자리 (예: 005930)" style="flex:1" onkeydown="if(event.key==='Enter')addWatch()">
         <button class="ghost" onclick="addWatch()">관심종목 추가</button>
@@ -548,6 +566,22 @@
     <!-- 내 계좌 현황 (거래내역 + 보유종목 통합) -->
     <div class="card full" data-dept="fin">
       <h2><span class="dot" style="background:#c77dff"></span>내 계좌 현황</h2>
+      <div id="lgBand" class="lg-band" title="표시만 합니다. 주문은 막지 않습니다.">
+        <div id="lgLine"></div>
+        <details>
+          <summary>손실 한도 설정</summary>
+          <div class="lg-cfg">
+            <label>오늘 <input type="number" id="lgDay" min="0" step="any" placeholder="비우면 끔" onchange="setLg('day',this.value)"></label>
+            <label>이번 주 <input type="number" id="lgWeek" min="0" step="any" placeholder="비우면 끔" onchange="setLg('week',this.value)"></label>
+            <label>이번 달 <input type="number" id="lgMonth" min="0" step="any" placeholder="비우면 끔" onchange="setLg('month',this.value)"></label>
+            <label>단위 <select id="lgUnit" onchange="setLg('unit',this.value)"><option value="won">원</option><option value="pct">% (순투입 대비)</option></select></label>
+            <label>연속 손실 <input type="number" id="lgStreak" min="0" step="1" placeholder="비우면 끔" style="width:80px" onchange="setLg('streak',this.value)"> 일</label>
+            <label title="끄면 실현손익에서 수수료·세금을 한 번 더 빼서 계산합니다"><input type="checkbox" id="lgCost" onchange="setLg('costIncl',this.checked)"> 실현손익에 비용(수수료·세금) 포함됨</label>
+          </div>
+          <div class="hint" id="lgLongList"></div>
+          <div class="hint">실현손익(확정된 매매 손익)만 봅니다. 기간 손실은 이익 난 날과 상쇄한 순손실, 연속 손실은 손실로 끝난 매매일 수입니다. 한도의 70% 이상이면 주황, 넘으면 빨강. 보유 종목 표의 "장기"를 체크한 종목은 계산에서 뺍니다(같은 종목 단타도 빠짐). 표시만 하고 주문은 막지 않습니다.</div>
+        </details>
+      </div>
       <div class="row" style="margin-bottom:12px;align-items:center">
         <input type="date" id="trFrom" style="width:160px">
         <input type="date" id="trTo" style="width:160px">
@@ -759,6 +793,9 @@ function reloadAll(){
   fdLog=JSON.parse(localStorage.getItem("fdLog")||"[]");
   holdTargets=JSON.parse(localStorage.getItem("holdTargets")||"{}");
   realizedHist=JSON.parse(localStorage.getItem("realizedHist")||"{}");
+  lgCfg={...LG_DEFAULT,...JSON.parse(localStorage.getItem("lossGuard")||"{}")};
+  realizedByCode=JSON.parse(localStorage.getItem("realizedByCode")||"null");
+  renderLgCfg(); renderLossGuard();
   workOverrides=JSON.parse(localStorage.getItem("workOverrides")||"{}");
   pickupTime=localStorage.getItem("pickupTime")||PICKUP_DEFAULT;
   pickupSkips=JSON.parse(localStorage.getItem("pickupSkips")||"[]");
@@ -2694,7 +2731,7 @@ function renderHoldings(hs){
       : `<span class="acct">${h.account}</span>`;
     return `<tr class="${h.merged?'hrow-merged':''}">
       <td class="c">${acct}</td>
-      <td class="c"><span class="hold-link" onclick="analyzeHolding('${h.code}')" title="주식분석에서 조회">${h.name}</span><span style="color:var(--muted);font-size:10px"> ${h.code}</span></td>
+      <td class="c"><span class="hold-link" onclick="analyzeHolding('${h.code}')" title="주식분석에서 조회">${h.name}</span><span style="color:var(--muted);font-size:10px"> ${h.code}</span>${h.merged?"":lgLongHtml(h)}</td>
       <td class="c">${h.qty.toLocaleString()}</td>
       <td><div class="pricecell">
         <span>${won(h.avg)}</span><span class="delta" style="color:var(--muted)">${bepTxt}</span>
@@ -2950,8 +2987,10 @@ async function refreshToday(){
 let realizedHist=JSON.parse(localStorage.getItem("realizedHist")||"{}");
 // 실현손익을 받아 realizedHist에 병합·보존한다. 조회는 내 계좌 현황의 불러오기/자동갱신에 통합한다.
 async function fetchRealizedRange(from,to){
-  const r=await kisFetch("?action=realized&from="+from+"&to="+to).catch(()=>null);
+  const codeFrom=lgFetchFrom(lgYmd(new Date()));
+  const r=await kisFetch("?action=realized&from="+from+"&to="+to+"&codeFrom="+codeFrom).catch(()=>null);
   if(!r||r.error)return;
+  lgSaveRows(r);
   (r.days||[]).forEach(d=>{
     const p=realizedHist[d.date]||{};
     realizedHist[d.date]={realized:d.realized,fee:d.fee,sell:d.sell,tax:(d.tax>0?d.tax:(p.tax||0))};
@@ -3015,6 +3054,77 @@ function renderRealized(r){
   sum.innerHTML=`합계 실현손익 <b class="${tR>=0?'up':'down'}">${tR>=0?"+":""}${won(tR)}</b> · 수수료 ${won(tF)} · 세금 ${won(tX)}${anyEst?" (과거분 세금 추정 포함)":""}`;
 }
 
+/* ===== 계좌 손실 차단 표시 =====
+   계산(lgCalc 등)은 loss-guard.js. 표시만 하고 주문은 막지 않는다. "사라·팔라"는 쓰지 않는다.
+   - 설정 lossGuard {day,week,month,unit,streak,costIncl,long:{코드:이름}}. 한도는 처음에 비어 있음(끔)
+   - 종목별 실현손익 realizedByCode {at, from, rows} — 이번 달 1일과 이번 주 월요일 중 이른 날부터(lgFetchFrom)
+   - % 한도 분모는 손익 요약의 순투입(renderPnl이 lgBase에 넣음). 아직 없으면 % 한도는 계산하지 않는다 */
+let lgCfg={...LG_DEFAULT,...JSON.parse(localStorage.getItem("lossGuard")||"{}")};
+let realizedByCode=JSON.parse(localStorage.getItem("realizedByCode")||"null");
+let lgBase=null, lgPartial=null;
+function saveLg(){localStorage.setItem("lossGuard",JSON.stringify(lgCfg));autoSaveFile();}
+function setLg(k,v){
+  lgCfg[k]=(k==="day"||k==="week"||k==="month"||k==="streak")?(parseFloat(v)>0?String(parseFloat(v)):""):v;
+  saveLg();renderLgCfg();renderLossGuard();
+}
+// 장기 보유 체크는 종목코드 단위(같은 종목을 여러 계좌에 가져도 한 번에)
+function lgLongHtml(h){
+  const on=!!lgCfg.long[h.code];
+  return `<label class="lg-long" title="체크하면 손실 차단 계산에서 이 종목을 뺍니다"><input type="checkbox"${on?" checked":""} onchange="setLgLong('${h.code}',this.checked)">장기</label>`;
+}
+function setLgLong(code,on){
+  const h=(lastHoldings||[]).find(x=>x.code===code);
+  lgCfg.long={...lgCfg.long};
+  if(on)lgCfg.long[code]=(h&&h.name)||code; else delete lgCfg.long[code];
+  saveLg();renderLossGuard();
+  if(lastHoldings.length)showHoldings(lastHoldings);
+}
+// 서버 응답의 종목별 행을 저장한다. 일부 계좌가 실패하면 손실이 작게 보일 수 있어 이전 값을 두고 알린다
+function lgSaveRows(r){
+  if(!r.byCode||r.byCodeErrors){lgPartial=r.byCodeErrors||["종목별 손익 없음"];renderLossGuard();return;}
+  lgPartial=null;
+  realizedByCode={at:new Date().toISOString(),from:r.byCodeFrom,rows:r.byCode};
+  localStorage.setItem("realizedByCode",JSON.stringify(realizedByCode));
+  autoSaveFile();
+  renderLossGuard();
+}
+function renderLgCfg(){
+  $("lgDay").value=lgCfg.day; $("lgWeek").value=lgCfg.week; $("lgMonth").value=lgCfg.month;
+  $("lgUnit").value=lgCfg.unit; $("lgStreak").value=lgCfg.streak; $("lgCost").checked=lgCfg.costIncl!==false;
+}
+function renderLossGuard(){
+  const won=n=>Math.round(n||0).toLocaleString("ko-KR");
+  const longs=Object.keys(lgCfg.long||{});
+  $("lgLongList").innerHTML=longs.length
+    ?"장기(계산 제외): "+longs.map(c=>`${esc(String(lgCfg.long[c]))} <a href="#" onclick="setLgLong('${c}',false);return false" title="장기 해제">×</a>`).join(" · ")
+    :"장기(계산 제외): 없음 — 보유 종목 표의 '장기'로 체크";
+  const band=$("lgBand"), line=$("lgLine"), chip=$("lgChip");
+  const today=lgYmd(new Date());
+  const rb=realizedByCode;
+  const res=lgCalc(rb&&rb.rows||[],lgCfg,today,lgBase);
+  // 오늘 받았고, 받은 시작일이 지금 필요한 범위(이번 달 1일·이번 주 월요일)를 덮을 때만 최신으로 본다
+  const fresh=!!(rb&&rb.at&&lgYmd(new Date(rb.at))===today&&rb.from<=lgFetchFrom(today));
+  const when=rb&&rb.at?new Date(rb.at).toLocaleString("ko-KR",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):"";
+  const whenTxt=fresh?`조회 ${when}`:(when?`오늘 조회 전 (마지막 ${when})`:"오늘 조회 전 — 위 불러오기");
+  const head={off:"손실 한도 끔",nobase:"손실 한도 — 순투입을 아직 몰라 % 한도 계산 전",ok:"손실 한도 여유",near:"손실 한도 근접 — 한 번 더 확인",hit:"손실 한도 도달 — 오늘은 그만, 새 매매 보류"}[res.state];
+  const fmt=it=>{
+    if(it.key==="streak")return `${it.label} ${it.loss}일${it.open?" 이상":""}${it.state==="off"?"":" / "+it.raw+"일"}`;
+    const lim=it.state==="off"?"":it.state==="nobase"?` / ${it.raw}% (분모 없음)`:` / ${won(it.limit)}원${it.unit==="pct"?" ("+it.raw+"%)":""}`;
+    return `${it.label} ${it.loss?"−":""}${won(it.loss)}원${lim}`;
+  };
+  const items=res.items.map(it=>`<span class="lg-it ${it.state}">${fmt(it)}</span>`).join("");
+  const warn=lgPartial?` · <span style="color:#f5a623">종목별 조회 실패 — 이전 값 표시</span>`:"";
+  band.className="lg-band "+res.state+(fresh?"":" stale");
+  line.innerHTML=`<span class="lg-head">${head}</span> <span class="hint" style="margin:0">${whenTxt} · 실현손익 기준 · 표시만, 주문은 막지 않음</span>${warn}<br>`
+    +(res.state==="off"?'<span class="hint" style="margin:0">아래 "손실 한도 설정"에 값을 넣으면 켜집니다. </span>':"")+items;
+  if(res.state==="off"){chip.style.display="none";return;}
+  chip.style.display="";
+  chip.className="lg-chip "+res.state+(fresh?"":" stale");
+  chip.textContent={nobase:"손실 한도 계산 전",ok:"손실 한도 여유",near:"손실 한도 근접",hit:"손실 한도 도달"}[res.state];
+  chip.title=head+" · "+whenTxt+" · 표시만, 주문은 막지 않음 (누르면 내 계좌 현황)";
+}
+renderLgCfg(); renderLossGuard();
+
 async function loadTrades(ev){
   if(tradesBusy)return;
   tradesBusy=true;
@@ -3076,6 +3186,7 @@ function renderPnl(buyAmt,sellAmt,byAcct,costAmt){
   // 누적 입금액을 분모로 쓰면 원금을 인출했을 때 분자(총손익)와 기준이 어긋나 수익률이 축소된다.
   const rateBase=invested;
   const rate=rateBase>0?(pnl/rateBase*100):0;
+  lgBase=rateBase>0?rateBase:null; renderLossGuard(); // 손실 한도 % 분모도 총수익률과 같은 순투입
   if(invested>0)saveSnapshot(asset,invested); // 오늘 값은 재구성보다 정확하므로 추이용으로 남긴다
   // 총손익 = 평가손익 + 실현손익 + 배당. 성격이 달라 뭉치면 판단이 어려우므로 나눠 보인다.
   const evalPnl=lastBal.evalPnl||(lastBal.holdings||[]).reduce((s,h)=>s+(h.pnl||0),0);
@@ -4599,6 +4710,7 @@ function applyNewDay(prev){
   renderEye();renderFoods();renderMarketCal();renderPickup();
   renderExpAll(); // 월 지출 목록의 오늘·지난 날짜 표시(expDayCls)
   renderScheds(); // 구글 일정 목록은 '오늘 이후'만 보여주므로 날이 바뀌면 다시 그린다
+  renderLossGuard(); // 오늘·이번 주·이번 달 범위와 "오늘 조회 전" 표시가 날짜에 달렸다
   if(gcalOn())gcalRefresh();
 }
 function checkDayChange(){

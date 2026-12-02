@@ -606,7 +606,65 @@ async function realizedPaged(a, from, to, byDate, diag, errors) {
     if (!fk && !nk) return;
   }
 }
-async function getRealized(from, to) {
+// --- 종목별 매매 손익 (TTTC8715R 기간별매매손익현황조회) — 손실 차단 표시의 "장기" 종목 제외용 ---
+// 칸 이름 출처: koreainvestment/open-trading-api examples_llm/domestic_stock/inquire_period_trade_profit
+// (trad_dt 매매일자, pdno 상품번호, prdt_name 상품명, rlzt_pfls 실현손익, fee 수수료, tl_tax 제세금, sll_amt 매도금액)
+// 모의투자 tr_id는 확인하지 못해 실전계좌에서만 부른다
+async function tradeProfitOnce(a, from, to, fk, nk) {
+  const token = await getTokenFor(a.key, a.secret);
+  const q = new URLSearchParams({
+    CANO: a.no.slice(0, 8), ACNT_PRDT_CD: a.no.slice(8, 10),
+    SORT_DVSN: "00", INQR_STRT_DT: from, INQR_END_DT: to, CBLC_DVSN: "00", PDNO: "",
+    CTX_AREA_FK100: fk, CTX_AREA_NK100: nk,
+  }).toString();
+  const url = BASE + "/uapi/domestic-stock/v1/trading/inquire-period-trade-profit?" + q;
+  const h = headers(token, "TTTC8715R", a.key, a.secret);
+  if (fk || nk) h.tr_cont = "N";
+  const r = await fetch(url, { headers: h });
+  return { json: await r.json(), trCont: r.headers.get("tr_cont") || "" };
+}
+async function tradeProfitPaged(a, from, to, byKey, errors) {
+  let fk = "", nk = "";
+  for (let page = 0; page < 20; page++) {
+    if (page > 0) await sleep(200);
+    let { json: j, trCont } = await tradeProfitOnce(a, from, to, fk, nk);
+    if (j.rt_cd !== "0" && isRate(j.msg1)) {
+      await sleep(1000);
+      ({ json: j, trCont } = await tradeProfitOnce(a, from, to, fk, nk));
+    }
+    if (j.rt_cd !== "0") { errors.push(a.label + " 종목별 " + from + ": " + (j.msg1 || "조회 실패")); return; }
+    (j.output1 || []).forEach((o) => {
+      const d = o.trad_dt, code = String(o.pdno || "").trim();
+      if (!d || !code) return;
+      const key = d + "|" + code;
+      const rec = byKey[key] || (byKey[key] = { date: String(d), code, name: o.prdt_name || code, realized: 0, fee: 0, tax: 0, sell: 0 });
+      rec.realized += num(o.rlzt_pfls) || 0;
+      rec.fee += num(o.fee) || 0;
+      rec.tax += num(o.tl_tax) || 0;
+      rec.sell += num(o.sll_amt) || 0;
+    });
+    if (trCont !== "M" && trCont !== "F") return;
+    fk = j.ctx_area_fk100 || "";
+    nk = j.ctx_area_nk100 || "";
+    if (!fk && !nk) return;
+  }
+}
+async function getTradeProfit(accts, from, to) {
+  if (IS_MOCK) return { rows: null, errors: ["종목별 손익은 모의투자에서 조회하지 않습니다"] };
+  const byKey = {};
+  const errors = [];
+  for (let i = 0; i < accts.length; i++) {
+    await sleep(600); // 바로 앞 일별 조회와 계좌 간 간격(초당 제한 회피)
+    for (const [f, t] of splitPeriods(from, to)) {
+      try { await tradeProfitPaged(accts[i], f, t, byKey, errors); }
+      catch (e) { errors.push(accts[i].label + " 종목별: " + e.message); }
+    }
+  }
+  const rows = Object.keys(byKey).sort().map((k) => byKey[k]).filter((r) => r.realized !== 0 || r.sell !== 0);
+  return { rows, errors };
+}
+// codeFrom이 있으면 그날부터 to까지 종목별 행(byCode)도 함께 준다. 기존 days는 그대로
+async function getRealized(from, to, codeFrom) {
   const accts = acctConfigs();
   if (!accts.length) return { error: "계좌가 설정되지 않았습니다 (KIS_ACCT1_NO 등)" };
   const periods = splitPeriods(from, to);
@@ -623,7 +681,12 @@ async function getRealized(from, to) {
     }
   }
   const days = Object.keys(byDate).sort().map((k) => byDate[k]).filter((d) => d.realized !== 0 || d.sell !== 0);
-  return { days, rawKeys: diag.rawKeys, raw1: diag.raw1, from, to, periods, errors: errors.length ? errors : null };
+  const out = { days, rawKeys: diag.rawKeys, raw1: diag.raw1, from, to, periods, errors: errors.length ? errors : null };
+  if (codeFrom) {
+    const bc = await getTradeProfit(accts, codeFrom, to);
+    out.byCode = bc.rows; out.byCodeFrom = codeFrom; out.byCodeErrors = bc.errors.length ? bc.errors : null;
+  }
+  return out;
 }
 
 // 접근 검사는 sync.js와 공용(lib/dash-auth.js). DASH_TOKEN 미설정이면 통과, DASH_READ_TOKEN은 읽기 동작만
@@ -717,7 +780,8 @@ module.exports = async function handler(req, res) {
     if (action === "realized") {
       const from = dt(String(req.query.from || ""), monthsAgo(6)); // 기본 6개월
       const to = dt(String(req.query.to || ""), today());
-      res.status(200).json(await getRealized(from, to));
+      const cf = String(req.query.codeFrom || "");
+      res.status(200).json(await getRealized(from, to, /^\d{8}$/.test(cf) ? cf : ""));
       return;
     }
 

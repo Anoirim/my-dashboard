@@ -10,6 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `api/kis.js` — KIS(한국투자증권) OpenAPI 프록시 + 한국은행 ECOS·Google 뉴스 RSS 중계. CommonJS 핸들러 1개 (약 600줄)
 - `api/sync.js` — 기기 사이 데이터 저장소(Upstash KV). 식품 재고(`### 식품 재고 동기화`)와 서버 판정용 관심종목 사본(`### 전날 판정 요약`)
 - `op-judge.js` — 시초가 판정 계산(`OP_RULES`·`opJudge`·`longDownTrend`). 화면은 `<script src>`, 서버는 `require`로 같이 쓴다
+- `loss-guard.js` — 계좌 손실 차단 표시 계산(`lgCalc`·`lgFetchFrom` 등). 화면은 `<script src>`, 테스트는 `require`
 - `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
 - `tests/` — `node tests/<이름>.test.js`로 실행하는 단위 테스트(외부 패키지 없음)
 - `manifest.json` · `sw.js` · `icon.svg` — 홈 화면에 추가(PWA)용. 서비스 워커는 **캐시를 두지 않는다**(`sw.js` 주석). 배포한 새 코드가 바로 보여야 하기 때문이다. `icon.svg`는 XML이라 주석 안에 `--`를 쓰면 파싱이 깨진다
@@ -44,7 +45,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 |---|---|
 | 총무부 (`general`) | 타이머, 하원 일정, 스케줄러, 안약 복용(달력 — 일정·결제일·근무 함께 표시), 식품 재고 |
 | 투자연구소 (`research`) | 시장 일정, 손절 후 재매수 계산, 시초가 30분 판정, 마감 전 후보, 주식 분석 |
-| 재무부 (`fin`) | 내 계좌 현황(체결 조회·실현손익·보유종목·자산 추이), 목표 현금 만들기, 입출금·배당 기록 |
+| 재무부 (`fin`) | 내 계좌 현황(손실 한도 띠·체결 조회·실현손익·보유종목·자산 추이), 목표 현금 만들기, 입출금·배당 기록 |
 | 관리부 (`mgmt`) | 월 지출 관리 |
 
 예전 `health`(보건실) 탭은 총무부로 흡수됐고 `switchDept`가 `health`를 `general`로 돌린다. 예전 근무 일정 카드는 안약 달력에 통합돼 없어졌다.
@@ -74,6 +75,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `eyeWaitSec`, `eyeGapSec`, `eyeAutoTimer` | 안약 연쇄 타이머 — 점안 후 눈 감는 시간(기본 130초), 약 사이 간격(기본 600초), 자동 시작 on/off |
 | `holdTargets` | 보유종목별 목표 입력(가격/%·수량) |
 | `realizedHist` | 일별 실현손익 보존본(KIS가 3개월 지난 행의 세금을 0으로 주기 때문) |
+| `lossGuard` | 손실 차단 표시 설정 `{day, week, month, unit("won"\|"pct"), streak(일), costIncl, long:{코드:이름}}`. 한도는 처음에 비어 있음(끔). `long`은 보유종목 표 "장기" 체크 |
+| `realizedByCode` | 손실 차단 계산용 종목별 실현손익 `{at(조회 시각), from, rows:[{date,code,name,realized,fee,tax,sell}]}`. 조회할 때마다 통째로 바뀜 |
 | `cashFlows` | 입출금·배당 기록 |
 | `equitySnap` | 자산 추이 오늘 스냅샷 |
 | `btRace` | 과거 검증 "손절·목표 먼저 닿은 쪽" 설정 `{on, stop(%), rr(목표 = 손절 폭 ×), fee(%), tax(%)}` |
@@ -222,12 +225,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 7번(장기 하락)은 후보마다 일봉이 필요해 여기서 보지 않는다. ☆로 관심종목에 넣으면 시초가 판정에서 붙는다
 - ☆/★는 `renderWatch()`가 `renderCondRows()`까지 불러 맞춘다. 판정 블록이 이 블록보다 앞이라 `condRows`는 **`var`**로 선언했다(초기 `renderWatch()` 때 TDZ 방지)
 
+### 계좌 손실 차단 표시 (`/* ===== 계좌 손실 차단 표시 ===== */` + `loss-guard.js`)
+
+내 계좌 현황 맨 위 띠(`lgBand`)와 시초가 판정 카드 머리 칩(`lgChip`). **표시만 하고 주문은 막지 않는다**, "사라·팔라"는 쓰지 않는다.
+
+- 기준은 실현손익만(평가손익 제외). 오늘·이번 주(월요일부터)·이번 달 손실 = 그 기간 순손익 합이 음수일 때의 크기(이익 난 날과 상쇄). 연속 손실 = 순손익이 음수인 매매일이 최근부터 며칠(매매 없는 날은 건너뜀, 0원인 날은 끊김). 받은 기간 처음부터 전부 손실이면 "n일 이상"
+- 단계: 끔(한도 전부 비어 있음, 칩 숨김) / 여유 / 근접(한도의 70% `LG_NEAR`, 주황 "한 번 더 확인") / 도달(빨강 "오늘은 그만, 새 매매 보류"). 오늘 조회하지 않았으면 띠·칩을 회색으로 하고 마지막 조회 시각을 쓴다
+- % 단위 한도의 분모는 손익 요약 총수익률과 같은 순투입(`renderPnl`이 `lgBase`에 넣음). 불러오기 전에는 "계산 전"
+- 장기 보유: 보유종목 표 종목 칸의 "장기" 체크(종목코드 단위) → 모든 계산에서 뺀다(같은 종목 단타도 빠짐). 해제는 설정 칸의 목록 ×에서도 된다. 특정 종목을 코드에 넣지 않는다
+- 실현손익에 수수료·세금이 이미 빠져 있는지 KIS 문서로 확인되지 않아 설정 칸 "실현손익에 비용(수수료·세금) 포함됨"(기본 켬)을 뒀다. 끄면 수수료·세금을 한 번 더 뺀다
+- 데이터: `fetchRealizedRange`가 `codeFrom`(= 이번 달 1일과 이번 주 월요일 중 이른 날, `lgFetchFrom`)을 붙여 부르면 서버가 종목별 행(`byCode`, TTTC8715R)을 함께 준다. 종목별 조회가 한 계좌라도 실패하면 저장하지 않고 이전 값에 "조회 실패" 표시(손실이 작게 보이지 않게)
+- 날이 바뀌면 `applyNewDay()`, 복원하면 `reloadAll()`이 다시 그린다. 봇이 읽는 서버 동작은 없다(2차)
+
 ### 보유종목 표 (`renderHoldings`)
 
 - 가격 칸은 한 칸에 3단: 매입가 (본전가) / 현재가 (증감/손익률) / 목표가 (+X%). 평가금액 칸은 2단: 매입금 / 평가금액 (평가손익)
 - 금액 자릿수를 행 사이에 세로로 맞추기 위해 `.pricecell` CSS grid(금액 열 + 괄호 열)를 쓰고, 괄호 열 폭을 표 전체에서 가장 긴 값에 맞춰 `--dw`(가격)·`--dw2`(평가금액) 변수(ch 단위)로 고정한다. 머리글·합계도 같은 격자를 써야 정렬이 유지된다
 - ch는 칸 자신의 글꼴로 재므로 `.pricecell`은 보통 굵기로 두고 통합 행·머리글·합계의 금액만 굵게 한다
 - 같은 종목을 2개 이상 계좌에 보유하면 통합 행(`mergeHoldings`)을 붙인다. 합계에서는 통합 행을 제외한다
+- 종목 칸의 "장기" 체크는 손실 차단 표시용(`lgLongHtml`). 통합 행에는 두지 않는다
 - 합계 줄의 가격 칸 값은 목표가 × 수량 합계("목표 평가")이고, 전체 수익률은 "합계" 글자 옆에 표시한다
 - 1분 자동 갱신: "자동 갱신(1분)"(`trAuto`)이 켜져 있고 장중(KST 평일 09:00~15:30, `HOLIDAYS`의 공휴일과 12/31 연말 휴장 제외, `LATE_OPEN`(수능일 등 거래소가 해마다 발표 — 직접 추가)에 있는 날은 그 시간만큼 늦춤 — `marketState`)일 때 `refreshToday()`가 잔고·오늘 체결·실현손익을 다시 받아 `showHoldings()`로 표 전체를 다시 그린다. 불러오기(`loadTrades`) 후 장중이면 자동으로 켜진다
 - 수수료율은 계좌명으로 정한다(`acctFee`: "우대" 0.0016%, 그 외 0.015%). 목표수익률은 입력칸 `hTarget`
@@ -245,7 +261,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `cond` / `condResult`(`seq`) → 종목조건검색 목록·결과(조건당 100건). `KIS_HTS_ID` 환경변수 필요. 결과 0건이면 KIS가 `MCA05918`(종목코드 오류)을 주는데 빈 목록으로 바꾼다
 - `balance` → 계좌 전체 잔고 통합. 종목코드 불필요
 - `trades` → 기간 체결내역(`from`/`to`, 기본 3개월). 오래된 기간은 tr_id가 다르다(`tradeTrId`)
-- `realized` → 기간별 일별 실현손익(기본 6개월)
+- `realized` → 기간별 일별 실현손익(기본 6개월). `codeFrom`(YYYYMMDD)을 주면 그날부터 `to`까지 종목별 행 `byCode`(기간별매매손익현황조회 `TTTC8715R`, 날짜·종목별 합산)와 `byCodeFrom`·`byCodeErrors`를 더 준다. 실전계좌에서만(모의 tr_id 미확인). 종목별 조회는 계좌마다 600ms 간격
 - `index` → 지수 일봉(`code`, 기본 `0001` 코스피)
 - `macro` → 한국은행 ECOS 금리·환율(`ECOS_KEY` 필요, KIS 토큰 불필요)
 - `news` → Google 뉴스 RSS 검색(`q`, `limit` 최대 30)
