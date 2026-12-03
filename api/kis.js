@@ -8,6 +8,7 @@
 //   macro(stat,item | kind=list/items) 한국은행 ECOS · news(q) 구글 뉴스 RSS
 //   opBrief(flat) 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장(lib/op-brief.js)
 //   backtest(codes, months, signal, flat, race·stop·rr·fee·tax, budget) 시초가 판정 과거 검증(lib/bt-run.js, 이어 받기)
+//   env 미리보기 배포인지 {preview} (토큰 없이 됨)
 // 주문 기능은 없다(조회 전용). 읽기 전용 토큰(DASH_READ_TOKEN)은 lib/dash-auth.js의 READ_ACTIONS만 쓸 수 있다
 
 const IS_MOCK = /^(mock|vts|모의)$/i.test(process.env.KIS_ENV || "");
@@ -690,8 +691,8 @@ async function getRealized(from, to, codeFrom) {
   return out;
 }
 
-// 접근 검사는 sync.js와 공용(lib/dash-auth.js). DASH_TOKEN 미설정이면 통과, DASH_READ_TOKEN은 읽기 동작만
-const { rejectByAuth } = require("../lib/dash-auth.js");
+// 접근 검사는 sync.js와 공용(lib/dash-auth.js). DASH_TOKEN 미설정이면 401, DASH_READ_TOKEN은 읽기 동작만, 미리보기는 저장·주문 403
+const { rejectByAuth, isPreview } = require("../lib/dash-auth.js");
 const { buildOpBrief } = require("../lib/op-brief.js");
 const { parseBacktestQuery, runServerBacktest } = require("../lib/bt-run.js");
 
@@ -713,6 +714,8 @@ module.exports = async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
   try {
     const action = String(req.query.action || "price");
+    // 화면이 미리보기 띠를 띄울지 묻는다. 토큰 없이 열어도 띠가 보여야 해서 인증 전에 답하고, 미리보기 여부만 준다
+    if (action === "env") return res.status(200).json({ preview: isPreview() });
     if (rejectByAuth(req, res, action)) return;
     if (!process.env.KIS_APPKEY || !process.env.KIS_APPSECRET)
       return res.status(500).json({ error: "환경변수(KIS_APPKEY/KIS_APPSECRET)가 설정되지 않았습니다." });

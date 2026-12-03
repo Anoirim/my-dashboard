@@ -310,9 +310,12 @@
   .b-high{background:rgba(51,214,159,.15);color:var(--accent2)}
   .b-mid{background:rgba(245,166,35,.15);color:#f5a623}
   .b-low{background:rgba(139,151,173,.15);color:var(--muted)}
+  /* 미리보기 배포 띠: 서버(action=env)가 미리보기라고 할 때만 보인다 */
+  .preview-band{position:sticky;top:0;z-index:50;margin:-4px 0 10px;padding:8px 12px;border-radius:8px;background:#b45309;color:#fff;font-weight:700;text-align:center;letter-spacing:.02em}
 </style>
 </head>
 <body>
+  <div id="previewBand" class="preview-band" style="display:none">미리보기 — 저장·주문 안 됨</div>
   <h1>나의 대시보드</h1>
   <div class="sub" id="today"></div>
 
@@ -5172,6 +5175,16 @@ gcalStatus(""); if(gcalOn())gcalRefresh();
 
 /* ===== 자동 기록 초기화 (마지막에 실행) ===== */
 initFileSync();
+
+// 미리보기 배포인지는 주소로 짐작하지 않고 서버(VERCEL_ENV)에 묻는다. 실패하면 띠를 띄우지 않는다(서버가 저장·주문을 막음)
+async function previewCheck(){
+  try{
+    const r=await fetch(KIS_PROXY+"?action=env");
+    const j=await r.json();
+    $("previewBand").style.display=j&&j.preview===true?"block":"none";
+  }catch(e){}
+}
+previewCheck();
 
 // 식품 재고는 휴대폰에서도 넣으므로, 열 때와 탭으로 돌아올 때 조용히 맞춘다.
 // 모든 선언이 끝난 뒤라야 하므로 스크립트 맨 끝에 둔다(TDZ).

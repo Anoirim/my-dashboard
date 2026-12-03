@@ -34,9 +34,10 @@ async function call(h, rq) { const r = res(); await h(rq, r); return r; }
     assert.strictEqual(authLevel(req(""), env), null);
     assert.strictEqual(authLevel(req(READ + "x"), env), null);
   });
-  await test("authLevel — DASH_TOKEN 미설정이면 기존처럼 모두 통과", () => {
-    assert.strictEqual(authLevel(req(""), {}), "full");
-    assert.strictEqual(authLevel(req("아무거나"), {}), "full");
+  await test("authLevel — DASH_TOKEN 미설정이면 전부 401(2026-12-03부터, 예전에는 모두 통과)", () => {
+    assert.strictEqual(authLevel(req(""), {}), null);
+    assert.strictEqual(authLevel(req("아무거나"), {}), null);
+    assert.strictEqual(authLevel(req(READ), { DASH_READ_TOKEN: READ }), "read");
   });
   await test("허용 목록 = opBrief·balance·trades·realized", () => {
     assert.deepStrictEqual(READ_ACTIONS, ["opBrief", "balance", "trades", "realized"]);
