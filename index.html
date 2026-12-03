@@ -4076,7 +4076,7 @@ const OP_COLOR={flat:"var(--muted)",no:"var(--danger)",up:"var(--accent2)",up2:"
 // 과거 검증에서 효과 없다고 나온 규칙(2026-12-03 주인 결정). 판정·계산은 그대로 두고 화면에서만 흐리게 + 표시를 붙인다
 const OP_NO_EFFECT={rules:[2,3,5],tag:"효과 없음(검증 2026-12-03)"};
 // 이 기기에 과거 검증 결과가 없을 때 "아직 모름" 대신 쓰는 서버 검증 결과(투자팀 2026-12-03, 관심종목 10개·12개월)
-const OP_VERIFIED={1:"검증 2026-12-03: 방향 맞음",4:"검증 2026-12-03: 보류(차이 작음)",7:"조심 표시(검증 2026-12-03: 내리는 장에서 맞음, 오르는 장에서는 반대로 나올 수 있음)"};
+const OP_VERIFIED={1:"검증 2026-12-03: 방향 맞음",4:"검증 2026-12-03: 보류(차이 작음)",7:"(검증 2026-12-03: 내리는 장에서 맞음, 오르는 장에서는 반대로 나올 수 있음)"};
 let watchStocks=JSON.parse(localStorage.getItem("watchStocks")||"[]"); // [{code,name}]
 let opFlatPct=+localStorage.getItem("opFlatPct")||1;
 let opBusy=false;
@@ -4168,7 +4168,7 @@ function opAdvice(rule,down){
       const x=S.k[k];
       if(ok(x.dn)&&ok(x.up)){const d=x.dn.m-x.up.m; if(!best||d<best.d)best={k,d,dn:x.dn.m,up:x.up.m};}
     }
-    out.push(!S?{c:"warn",t:`⚠ 장기 하락 중인 종목 — ${OP_VERIFIED[7]}`}
+    out.push(!S?{c:"warn",t:`⚠ 장기 하락 중인 종목 ${OP_VERIFIED[7]}`}
       :best&&best.d<=-BT_EDGE?{c:"warn",t:`⚠ ${best.k==="retN"?"며칠 들고 갈 종목으론 피하기":"사서 그날 파는 거래도 피하기"} — 과거 검증: ${BT_SELL[best.k]}에 팔면 평균 ${f(best.dn)}, 7번 안 걸린 날 ${f(best.up)} (한 기간 결과라 확인 중)`}
       :{c:"muted",t:"⚠ 장기 하락 중 — 과거 검증에서는 피했을 때와 차이가 뚜렷하지 않았음"});
   }
