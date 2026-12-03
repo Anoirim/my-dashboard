@@ -168,5 +168,37 @@ const W = [{ code: "005930", name: "삼성전자" }, { code: "000660", name: "SK
     assert.strictEqual(dayCacheable({ a: { rule: null, err: "x" } }, ["a"]), false);
     assert.strictEqual(dayCacheable({ a: { rule: 1, trendErr: "x" } }, ["a"]), false);
   });
+  // ==== 투자 의견 한 줄(3단계) — 가짜 종목·의견만
+  const OPN = (id, code, extra) => ({ id, createdAt: "2026-11-20T09:00:00+09:00", stock: { code, name: "가짜" + code }, held: "관심", horizon: "중기",
+    direction: "중립", summary: "실적 발표 전 관망 의견", confidence: "보통", revisitDate: "2026-12-20", status: "유효", ...extra });
+  const fmStore = () => ({
+    dash_fm_202612: JSON.stringify({ data: [OPN("20261202-000001-1", "000001", { createdAt: "2026-12-02T09:00:00+09:00", direction: "긍정" })] }),
+    dash_fm_202611: JSON.stringify({ data: [
+      OPN("20261120-000001-1", "000001"), // 같은 종목의 옛 의견 → 최근 것만
+      OPN("20261120-000002-1", "000002", { status: "무효" }),
+      OPN("20261110-000003-1", "000003", { revisitDate: "2026-12-01" }), // 기간 지남 + 판정 대기
+    ] }),
+    dash_fm_202606: JSON.stringify({ data: [OPN("20260601-000004-1", "000004", { createdAt: "2026-06-01T09:00:00+09:00", revisitDate: "2027-01-01" })] }), // 6달 밖
+  });
+  await test("의견 — 유효한 것만 종목마다 최근 한 줄, 판정 대기 수", async () => {
+    const { d } = fake({ watch: W, plan: { "005930": { "20261202": 3, "20261201": 2 }, "000660": { "20261202": 1, "20261201": 1 } }, store: fmStore() });
+    const r = await buildOpBrief(d, {});
+    assert.strictEqual(r.status, "ok");
+    assert.deepStrictEqual(r.opinions.items.map((x) => x.id), ["20261202-000001-1"]);
+    assert.strictEqual(r.opinions.items[0].line, "가짜000001 투자 의견: 긍정 · 확신 보통 · 실적 발표 전 관망 의견 (다시 볼 날 12/20)");
+    assert.strictEqual(r.opinions.waiting, 1);
+    assert.ok(!/사라|팔라|추천/.test(JSON.stringify(r.opinions)));
+  });
+  await test("의견 — 판정이 안 되는 날(no_watch·kis_fail)에도 붙음, KV 오류는 error만", async () => {
+    const nw = await buildOpBrief(fake({ watch: [], plan: {}, store: fmStore() }).d, {});
+    assert.strictEqual(nw.status, "no_watch"); assert.strictEqual(nw.opinions.items.length, 1);
+    const kf = fake({ watch: W, plan: {}, store: fmStore() }); kf.d.getIndex = async () => { throw new Error("down"); };
+    assert.strictEqual((await buildOpBrief(kf.d, {})).opinions.items.length, 1);
+    const ke = fake({ watch: W, plan: {} }); ke.d.kvGet = async () => { throw new Error("KV 500"); };
+    const r = await buildOpBrief(ke.d, {});
+    assert.strictEqual(r.status, "no_store"); assert.ok(r.opinions.error.includes("KV 500")); assert.deepStrictEqual(r.opinions.items, []);
+    const ns = fake({ watch: W, plan: {} }); ns.d.hasKv = false;
+    assert.strictEqual((await buildOpBrief(ns.d, {})).opinions, undefined);
+  });
   console.log(`\n${pass}개 통과`);
 })().catch((e) => { console.error(e); process.exit(1); });

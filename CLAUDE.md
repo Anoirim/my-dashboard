@@ -12,9 +12,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `api/journal.js` — 매매 기록·투자 의견 저장소(Upstash KV가 원본, `### 매매 기록·투자 의견 서버`). 처리는 `lib/journal-store.js`, 검사는 `lib/journal-core.js`
 - `op-judge.js` — 시초가 판정 계산(`OP_RULES`·`opJudge`·`longDownTrend`). 화면은 `<script src>`, 서버는 `require`로 같이 쓴다
 - `loss-guard.js` — 계좌 손실 차단 표시 계산(`lgCalc`·`lgFetchFrom` 등). 화면은 `<script src>`, 테스트는 `require`
+- `fm-calc.js` — 투자 의견 계산(상태 `fmState`·판정 대기 `fmWaiting`·매매 후보 `fmCandidates`·성적표 `fmScore`·아침 요약 한 줄 `fmBrief`). 화면은 `<script src>`, 서버(`lib/op-brief.js`)·테스트는 `require`
 - `journal-calc.js` — 매매 기록 계산(매매 건 묶기 `jrGroup`·기록 붙이기 `jrMatch`·월별 집계 `jrMonthly`·최대 손실/이익 `jrExcursion`). 화면은 `<script src>`, 테스트·옮기기는 `require`
 - `scripts/journal-migrate.js` — 투자팀 매매 기록 파일을 서버로 한 번 옮기는 명령(투자팀이 자기 토큰으로 실행). 바꾸기 규칙은 `lib/journal-migrate.js`
-- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산), `journal-core.js`·`journal-store.js`(매매 기록·투자 의견), `journal-migrate.js`(투자팀 파일 → 서버 칸 바꾸기). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
+- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산), `journal-core.js`(매매 기록·투자 의견 검사 — 화면도 `<script src="lib/journal-core.js">`로 같은 검사를 쓰고 브라우저에서는 전역 `JournalCore` 하나만 생긴다)·`journal-store.js`(요청 처리), `journal-migrate.js`(투자팀 파일 → 서버 칸 바꾸기). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
 - `tests/` — `node tests/<이름>.test.js`로 실행하는 단위 테스트(외부 패키지 없음)
 - `manifest.json` · `sw.js` · `icon.svg` — 홈 화면에 추가(PWA)용. 서비스 워커는 **캐시를 두지 않는다**(`sw.js` 주석). 배포한 새 코드가 바로 보여야 하기 때문이다. `icon.svg`는 XML이라 주석 안에 `--`를 쓰면 파싱이 깨진다
 
@@ -47,7 +48,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 탭 (`data-dept`) | 카드 |
 |---|---|
 | 총무부 (`general`) | 타이머, 하원 일정, 스케줄러, 안약 복용(달력 — 일정·결제일·근무 함께 표시), 식품 재고 |
-| 투자연구소 (`research`) | 시장 일정, 손절 후 재매수 계산, 시초가 30분 판정, 마감 전 후보, 주식 분석 |
+| 투자연구소 (`research`) | 시장 일정, 손절 후 재매수 계산, 시초가 30분 판정, 투자 의견, 마감 전 후보, 주식 분석 |
 | 재무부 (`fin`) | 내 계좌 현황(손실 한도 띠·체결 조회·실현손익·보유종목·자산 추이), 매매 기록·복기, 목표 현금 만들기, 입출금·배당 기록 |
 | 관리부 (`mgmt`) | 월 지출 관리 |
 
@@ -81,6 +82,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `lossGuard` | 손실 차단 표시 설정 `{day, week, month, unit("won"\|"pct"), streak(일), costIncl, long:{코드:이름}}`. 한도는 처음에 비어 있음(끔). `long`은 보유종목 표 "장기" 체크 |
 | `realizedByCode` | 손실 차단 계산용 종목별 실현손익 `{at(조회 시각), from, rows:[{date,code,name,realized,fee,tax,sell}]}`. 조회할 때마다 통째로 바뀜 |
 | `jrCache` | 매매 기록 서버 값의 마지막 사본 `{fills, pos, month, at}`. 보기·백업용이고 복원해도 서버에 올리지 않는다(서버가 원본) |
+| `fmCache` | 투자 의견 서버 값의 마지막 사본 `{data, at, months}`(최근 12개월). 보기·백업용이고 복원해도 서버에 올리지 않는다 |
 | `cashFlows` | 입출금·배당 기록 |
 | `equitySnap` | 자산 추이 오늘 스냅샷 |
 | `btRace` | 과거 검증 "손절·목표 먼저 닿은 쪽" 설정 `{on, stop(%), rr(목표 = 손절 폭 ×), fee(%), tax(%)}` |
@@ -103,7 +105,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `dash_jr_month` | 월별 복기 메모 `{data:{"YYYY-MM":{nextFix, rev, updatedAt, by}}}`(만료 없음) |
 | `dash_fm_YYYYMM` | 그 달 투자 의견 `{data:[의견…]}`(만료 없음). 달은 의견 id 앞 날짜로 정한다 |
 
-매매 기록·투자 의견 KV는 백업에 들어가지 않는다(localStorage `jrCache` 사본만 들어감). 다시 받을 수 없는 원본이라 매매 기록 카드에 "내보내기(JSON)" 버튼이 있다(월 1회 권장).
+매매 기록·투자 의견 KV는 백업에 들어가지 않는다(localStorage `jrCache`·`fmCache` 사본만 들어감). 다시 받을 수 없는 원본이라 매매 기록 카드에 "내보내기(JSON)" 버튼이 있다(월 1회 권장).
 
 날짜가 바뀌는 것은 `/* ===== 날짜 바뀜 감지 ===== */`의 `applyNewDay()`가 1분 간격 + 탭 복귀 시 처리한다. 날짜에 따라 달라지는 화면을 추가하면 여기서도 다시 그려야 한다.
 
@@ -202,11 +204,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 응답은 HTTP 200 + `status`(`ok`/`partial`/`kis_fail`/`no_market`/`no_watch`/`no_store`), 토큰 틀림만 401. "사라·팔라"는 쓰지 않는다
 - KV 저장은 Upstash에 JSON 배열 명령을 본문으로 보낸다(`kvCmd`). `kvSet`은 값을 URL 경로에 넣는 토큰용
 - `module.exports.config={maxDuration:60}` — CommonJS에서 Vercel이 읽는지는 검증 필요(fluid compute면 기본 300초)
+- **투자 의견 한 줄(`opinions`)** — 판정과 따로 KV `dash_fm_YYYYMM`을 이번 달부터 6달(`FM_BRIEF_MONTHS`) 읽어 종목마다 지금 유효한 가장 최근 의견 한 줄(`fmBrief`: 방향·확신·요지·다시 볼 날)과 판정 대기 수를 붙인다. 판정이 안 되는 status(no_watch·kis_fail 등)에도 붙고, 읽기 실패는 `opinions.error`만(status 그대로). 다시 볼 날이 작성 뒤 6달을 넘는 의견은 아침 요약에서 빠진다
 - **읽기 전용 토큰** `DASH_READ_TOKEN`(`lib/dash-auth.js`): `READ_ACTIONS`(opBrief·balance·trades·realized)만 허용, 나머지 동작과 `/api/sync`는 403. 허용 목록이라 새 action은 기본 거부. 단위 테스트 `tests/dash-auth.test.js`
 
 ### 매매 기록·투자 의견 서버 (`api/journal.js`, 1단계)
 
-설계안 `bot/reports/20261203-dashboard-journal-design.md`. 원본은 서버 KV(투자팀은 브라우저가 없어 localStorage에 닿지 못함). 매매 기록 카드는 2단계(`### 매매 기록·복기 카드`), 투자 의견 카드는 3단계(아직 없음).
+설계안 `bot/reports/20261203-dashboard-journal-design.md`. 원본은 서버 KV(투자팀은 브라우저가 없어 localStorage에 닿지 못함). 매매 기록 카드는 2단계(`### 매매 기록·복기 카드`), 투자 의견 카드는 3단계(`### 투자 의견 카드`).
 
 - `GET ?kind=fills|pos|month` → `{data, updatedAt}`, `GET ?kind=opinion[&ym=YYYYMM]` → 그 달 의견(기본 이번 달 KST)
 - `POST ?kind=fills {fills:[{acct,date,code,name,side,qty,amt}]}` — 같은 날·계좌·종목·매수/매도는 한 줄로 합치고(평균가 = 금액 합 ÷ 수량 합) 같은 id를 덮어쓴다. 계좌는 이름표만(6자리 넘는 숫자열은 거부)
@@ -234,7 +237,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **보유 중 최대 손실/이익**(`jrCalcExc`) — 버튼을 누르면 일봉(`action=daily`)을 첫 매수일~청산일(보유 중이면 오늘) 받아 최저 저가·최고 고가를 평균 매수가와 비교. 끝난 건은 기록 `excursion`에 저장해 다시 안 받고, 보유 중 건은 날마다 바뀌어 메모리에만. 일봉은 수정주가라 액면분할 전 매수가와 어긋날 수 있다
 - **월별 복기**(`jrMonthly`) — 그 달에 판(부분 청산 포함) 건마다 1건, 이익·손해는 그 달 매도 손익 합의 부호, 손익 모르는 건은 합계에서 뺀다. 가장 많은 실수는 그 건들 기록의 실수 종류. 손으로 적는 칸은 "다음 달 고칠 것"뿐
 - 페이지를 열 때 한 번 조용히 받는다(`jrLoad(true)`, 스크립트 맨 끝). 잔고·체결을 다시 받으면(`loadTrades`·`refreshToday`)·날이 바뀌면·복원하면 다시 그린다
-- **투자팀 파일 옮기기** — `node scripts/journal-migrate.js <파일> [--apply]`(환경변수 `DASH_URL`·`DASH_JOURNAL_TOKEN`). 기본은 미리보기. 서버에 이미 있는 기록은 덮어쓰지 않아 다시 실행해도 안전, 지우는 요청 없음. 예외: 1단계 시험 메모(2026-12 "시험", `TEST_MEMO`)만 파일 값(없으면 빈 값)으로 고쳐 쓴다. 바꾸기 규칙은 `lib/journal-migrate.js` 맨 위, 테스트는 `tests/journal-migrate.test.js`(가짜 표)
+- **투자팀 파일 옮기기** — `node scripts/journal-migrate.js <파일> [--env <비밀 파일>] [--apply]`(환경변수 또는 비밀 파일의 `DASH_URL`·`DASH_JOURNAL_TOKEN`·`VERCEL_BYPASS`). `VERCEL_BYPASS`가 있으면 `x-vercel-protection-bypass` 헤더를 붙인다(값은 찍지 않음). 200 + 기대한 JSON이 아니면(보호 화면·리디렉션·400) 상태 코드와 이유로 실패를 보이고 멈춘다(리디렉션은 따라가지 않음). 올린 뒤 서버를 다시 읽어 개수를 보여 준다. 연결 부분 테스트는 `tests/journal-migrate-cli.test.js`. 기본은 미리보기. 서버에 이미 있는 기록은 덮어쓰지 않아 다시 실행해도 안전, 지우는 요청 없음. 예외: 1단계 시험 메모(2026-12 "시험", `TEST_MEMO`)만 파일 값(없으면 빈 값)으로 고쳐 쓴다. 바꾸기 규칙은 `lib/journal-migrate.js` 맨 위, 테스트는 `tests/journal-migrate.test.js`(가짜 표)
+
+### 투자 의견 카드 (`/* ===== 투자 의견 (펀드매니저) ===== */` + `fm-calc.js`, 3단계)
+
+투자연구소 시초가 판정 카드 바로 아래. 원본은 서버(`/api/journal?kind=opinion`, 달별 `dash_fm_YYYYMM`), 투자팀이 써서 올린다. 화면은 보여주기만 하고 의견 내용은 고치지 않는다. 주문과 연결 없음, "사라·팔라"·종목 추천 문구를 만들지 않는다.
+
+- 카드 맨 위 "투자 판단과 책임은 주인에게 있음. 이 의견은 주문하지 않음". 종목·상태(유효/판정 대기/기간 지남/무효)·작성 달(1·3·6·12개월) 거르기
+- 받기: 열 때 한 번 조용히(`fmLoad(true)`, 스크립트 맨 끝) 이번 달부터 12달(`FM_LOAD_MONTHS`)을 달마다 GET. 실패하면 사본(`fmCache`)을 보여 준다
+- 상태는 `fm-calc.js` 한 곳: "기간 지남" = 유효 의견인데 오늘 > 다시 볼 날(저장하지 않음), "판정 대기" = 판정 없음·무효 아님·오늘 ≥ 다시 볼 날
+- 줄 = 방향 색 점(긍정 초록·중립 회색·부정 빨강) + 종목·확신·상태 + 요지 + 다시 볼 날. 누르면 근거 | 반대 의견을 같은 크기로 나란히(휴대폰은 위아래), 아래 다시 볼 조건·확인 못 한 것·비용 메모·사후 판정·이어진 매매
+- **사후 판정만 화면에서 적을 수 있다**(`op=judge`). 보내기 전에 서버와 같은 검사(`JournalCore.checkJudge` — 지시 문장)를 거쳐 걸리면 보내지 않는다. `lib/journal-core.js`를 못 불렀으면 서버 검사만 남는다. 서버가 `by`를 마지막 저장한 쪽으로 바꾼다
+- **확신 정도별 성적표**(`fmScore`) — 맞음 ÷ (맞음 + 틀림), 판단 불가는 따로, 판정 30건(`FM_MIN_N`) 미만 흐리게. 받아 온 12달만 센다
+- **다른 카드에 한 줄**(`fmLinkHtml`: 방향·확신·요지, 누르면 이 카드로 이동해 펼침) — 시초가 판정 줄(`opRowHtml`), 주식 분석(`renderStockWatchBtn` → `stockFm`), 보유종목 표 종목 칸(통합 행 제외). 종목마다 지금 유효한 가장 최근 의견(`fmCurrent`)
+- **의견 → 매매 → 복기** — 매매 기록 "적기"의 "연결 의견"에 같은 종목이고 보유 기간[첫 매수일, 청산일(보유 중이면 오늘)]과 의견 유효 기간[작성일, 다시 볼 날]이 겹치는 의견을 후보로 보여 준다(`fmCandidates`). 자동 연결은 하지 않고 고른 것만 `opinionIds`로 저장. 건 줄에 "의견 n개 연결", 자세히에 연결 의견, 매매 기록 머리에 "판정 대기 의견 n건", 월별 복기 아래에 의견 연결 매매 vs 연결 없는 매매 손익(`fmLinkStats`, 판 몫이 있고 손익 아는 건만)
+- 초기화 순서: 앞 블록(보유종목·시초가 판정·주식 분석)의 함수가 `fmLinkHtml`을 부르므로 `fmData`는 `var`이고, 매매 기록 블록보다 앞에 둔다. 매매 기록(`jrLast`)을 읽는 렌더는 스크립트 맨 끝 이후에만 돈다. 의견이 바뀌면 `fmRenderAll()`이 이어진 카드를 모두 다시 그린다(날 바뀜·복원 포함)
 
 ### 시초가 판정 백테스트 (`/* ===== 시초가 판정 백테스트 (과거 검증) ===== */`)
 
@@ -307,7 +324,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `index` → 지수 일봉(`code`, 기본 `0001` 코스피)
 - `macro` → 한국은행 ECOS 금리·환율(`ECOS_KEY` 필요, KIS 토큰 불필요)
 - `news` → Google 뉴스 RSS 검색(`q`, `limit` 최대 30)
-- `opBrief` → 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장(`### 전날 판정 요약`). 주문 동작은 없다
+- `opBrief` → 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장 + 유효한 투자 의견 한 줄(`opinions`)(`### 전날 판정 요약`). 주문 동작은 없다
 
 종목코드는 영문이 섞인 6자리(`/^[0-9A-Z]{6}$/`, 예: `0117V0`)까지 허용한다.
 

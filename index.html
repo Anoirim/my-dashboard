@@ -17,6 +17,8 @@
 <script src="op-judge.js"></script>
 <script src="loss-guard.js"></script>
 <script src="journal-calc.js"></script>
+<script src="lib/journal-core.js"></script>
+<script src="fm-calc.js"></script>
 <style>
   :root{
     --bg:#0f1420; --card:#1a2130; --card2:#232c3d;
@@ -179,6 +181,20 @@
   @media(max-width:600px){.jr-form{grid-template-columns:1fr;gap:4px}.jr-form input:not([type=checkbox]){max-width:100%}}
   .jr-mon{width:100%;border-collapse:collapse;font-size:14px}
   .jr-mon td:first-child{white-space:nowrap}
+  /* 투자 의견 — 매매 기록 카드와 같은 글자 크기(.jr)를 함께 쓴다 */
+  .fm-warn{border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-weight:600}
+  .fm-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+  .fm-line{cursor:pointer}
+  .fm-sum{margin:4px 0 0 16px;font-size:15px}
+  .fm-off{opacity:.6}
+  .fm-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .fm-two>div{border:1px solid var(--border);border-radius:8px;padding:8px 10px;min-width:0}
+  @media(max-width:600px){.fm-two{grid-template-columns:1fr}}
+  .fm-det{margin:8px 0 0 4px;line-height:1.7}
+  .fm-det ul{margin:4px 0 8px;padding-left:20px}
+  .fm-h{font-weight:700;margin-top:8px}
+  .fm-dim{opacity:.5}
+  .fm-link{display:inline-block;font-size:13px;cursor:pointer;border-bottom:1px dotted var(--muted)}
   .jr-mon td,.jr-mon th{padding:8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
   .lg-band.near .lg-head{color:#f5a623} .lg-band.hit .lg-head{color:var(--danger)}
   .lg-band .lg-it{white-space:nowrap;margin-right:10px}
@@ -530,6 +546,36 @@
       </details>
     </div>
 
+    <!-- 투자 의견 (펀드매니저, 원본은 서버 /api/journal?kind=opinion — 투자팀이 적음) -->
+    <div class="card full jr" data-dept="research">
+      <h2><span class="dot" style="background:#4f8cff"></span>투자 의견
+        <span id="fmStat" style="margin-left:auto;font-size:13px;color:var(--muted);font-weight:500"></span></h2>
+      <div class="fm-warn">투자 판단과 책임은 주인에게 있음. 이 의견은 주문하지 않음</div>
+      <div class="row" style="margin-bottom:8px;align-items:center">
+        <select id="fmFCode" style="width:180px" onchange="fmRender()"><option value="">모든 종목</option></select>
+        <select id="fmFState" style="width:140px" onchange="fmRender()">
+          <option value="">모든 상태</option><option value="유효">유효</option><option value="판정 대기">판정 대기</option>
+          <option value="기간 지남">기간 지남</option><option value="무효">무효</option>
+        </select>
+        <select id="fmFPeriod" style="width:140px" onchange="fmRender()" title="작성한 달 기준">
+          <option value="1">이번 달</option><option value="3" selected>최근 3개월</option><option value="6">최근 6개월</option><option value="12">최근 12개월</option>
+        </select>
+        <button class="ghost" onclick="fmLoad()">↻ 서버에서 다시 받기</button>
+        <span class="hint" id="fmMsg" style="margin:0"></span>
+      </div>
+      <div class="hint" id="fmInfo" style="margin-bottom:6px"></div>
+      <div id="fmList"></div>
+      <details style="margin-top:12px">
+        <summary class="jr-sum">확신 정도별 성적표</summary>
+        <div id="fmScore"></div>
+      </details>
+      <div class="hint" style="margin-top:8px">
+        투자팀이 근거·반대 의견·확신 정도를 붙여 올린 의견을 보여주기만 합니다. 줄을 누르면 근거와 반대 의견이 나란히 펼쳐집니다.
+        방향(긍정·중립·부정)은 의견일 뿐 주문 지시가 아닙니다. 다시 볼 날이 지나면 "기간 지남", 사후 판정이 없으면 "판정 대기"로 보입니다.
+        매매와의 연결은 재무부 "매매 기록·복기"의 "적기"에서 합니다.
+      </div>
+    </div>
+
     <!-- 마감 전 후보 (7대 기술 6번) -->
     <div class="card full" data-dept="research">
       <h2><span class="dot" style="background:#c77dff"></span>마감 전 후보
@@ -569,6 +615,7 @@
           <div id="stockName" style="font-size:18px;font-weight:700"></div>
           <button class="ghost" id="stockWatchBtn" style="display:none;padding:4px 10px;font-size:12px" onclick="toggleWatchFromStock()"></button>
         </div>
+        <div id="stockFm" style="margin-bottom:6px"></div>
         <div class="stock-head">
           <div class="price" id="stockPrice">-</div>
           <div class="chg" id="stockChg">-</div>
@@ -865,6 +912,8 @@ function reloadAll(){
   if(typeof lastHoldings!=="undefined"&&lastHoldings.length)showHoldings(lastHoldings);
   // 매매 기록은 서버가 원본이라 복원한 사본은 보여주기만 하고 서버에 올리지 않는다
   jrData={fills:[],pos:[],month:{},at:null,...JSON.parse(localStorage.getItem("jrCache")||"{}")}; jrEdit=null; jrMonthEdit=null; jrRender();
+  // 투자 의견도 서버가 원본. 복원한 사본은 보여주기만 한다
+  fmData={data:[],at:null,months:[],...JSON.parse(localStorage.getItem("fmCache")||"{}")}; fmOpen=null; fmJudgeEdit=null; fmRenderAll();
 }
 function restoreData(input){
   const f=input.files[0]; if(!f)return;
@@ -2329,7 +2378,8 @@ let lastStockKR=null;
 // lastStockKR이 없으면 watchStocks에 닿기 전에 돌아가야 TDZ로 멈추지 않는다
 function renderStockWatchBtn(){
   const b=$("stockWatchBtn");
-  if(!lastStockKR){b.style.display="none";return;}
+  if(!lastStockKR){b.style.display="none";$("stockFm").innerHTML="";return;}
+  $("stockFm").innerHTML=fmLinkHtml(lastStockKR.code); // 그 종목의 유효한 투자 의견 한 줄
   const on=watchStocks.some(s=>s.code===lastStockKR.code);
   b.style.display="";
   b.textContent=on?"★ 관심종목":"☆ 관심종목 추가";
@@ -2784,7 +2834,7 @@ function renderHoldings(hs){
       : `<span class="acct">${h.account}</span>`;
     return `<tr class="${h.merged?'hrow-merged':''}">
       <td class="c">${acct}</td>
-      <td class="c"><span class="hold-link" onclick="analyzeHolding('${h.code}')" title="주식분석에서 조회">${h.name}</span><span style="color:var(--muted);font-size:10px"> ${h.code}</span>${h.merged?"":lgLongHtml(h)}</td>
+      <td class="c"><span class="hold-link" onclick="analyzeHolding('${h.code}')" title="주식분석에서 조회">${h.name}</span><span style="color:var(--muted);font-size:10px"> ${h.code}</span>${h.merged?"":lgLongHtml(h)+fmLinkHtml(h.code,true)}</td>
       <td class="c">${h.qty.toLocaleString()}</td>
       <td><div class="pricecell">
         <span>${won(h.avg)}</span><span class="delta" style="color:var(--muted)">${bepTxt}</span>
@@ -4173,7 +4223,7 @@ function opRowHtml(s,res){
   const tag7=down?'<span class="mk-tag" style="color:var(--danger);background:transparent;border:1px solid var(--danger)">⚠ 7번 접근 금지</span>':"";
   const risk=opRiskWords(res.news);
   const tagR=risk.length?`<span class="mk-tag" style="color:#fff;background:var(--danger)" title="최근 뉴스 제목에 이 말이 있습니다. 아래 뉴스에서 직접 확인하세요">⚠ ${risk.slice(0,2).join("·")} 기사</span>`:"";
-  const head=`<span class="nm"><span class="hold-link" title="주식 분석에서 조회" onclick="analyzeHolding('${s.code}')">${esc(s.name||s.code)}</span> <small style="color:var(--muted)">${s.code}</small></span>${tagR}`;
+  const head=`<span class="nm"><span class="hold-link" title="주식 분석에서 조회" onclick="analyzeHolding('${s.code}')">${esc(s.name||s.code)}</span> <small style="color:var(--muted)">${s.code}</small></span>${tagR}${fmLinkHtml(s.code,true)}`;
   const nw=opNewsHtml(res.news);
   if(res.err)return `<div class="mk-item">${head}${tag7}${opAdviceHtml(opAdvice(0,down))}<span class="why"><span style="color:var(--danger)">${esc(res.err)}</span>${t7}</span>${nw}</div>`;
   const r=res.r;
@@ -4746,6 +4796,174 @@ async function loadCondCands(){
   }catch(e){$("ccStat").textContent="불러오기 실패: "+e.message;}
 }
 
+/* ===== 투자 의견 (펀드매니저) =====
+   원본은 서버(/api/journal?kind=opinion, 달별 KV dash_fm_YYYYMM). 투자팀이 근거·반대 의견·확신 정도를 붙여 올리고
+   서버가 검사(지시 문장·출처 없는 근거 거부, lib/journal-core.js)한다. 화면은 보여주기만 하고 의견 내용은 고치지 않는다.
+   화면에서 적는 것은 사후 판정뿐이고, 보내기 전에 서버와 같은 검사(JournalCore.checkJudge)를 거친다.
+   계산(상태·판정 대기·후보·성적표·한 줄)은 fm-calc.js. localStorage fmCache는 마지막으로 받은 사본(백업에 들어감, 복원해도 서버에 올리지 않음).
+   다른 카드(시초가 판정 줄·주식 분석·보유종목 표·매매 기록)가 초기 렌더에서 부르지 않게 받기는 스크립트 맨 끝에서 한다.
+   fmData는 앞 블록(보유종목·시초가 판정)의 함수가 부르므로 var로 둔다(TDZ 방지). 주문과는 아무 연결이 없다 */
+var fmData={data:[],at:null,months:[],...JSON.parse(localStorage.getItem("fmCache")||"{}")};
+var fmOpen=null, fmJudgeEdit=null, fmBusy=false;
+const FM_DIR_COL={긍정:"var(--accent2)",중립:"var(--muted)",부정:"var(--danger)"};
+function fmSaveCache(){localStorage.setItem("fmCache",JSON.stringify(fmData));autoSaveFile();}
+async function fmLoad(quiet){
+  if(fmBusy)return;
+  fmBusy=true; if(!quiet)$("fmMsg").textContent="서버에서 받는 중…";
+  try{
+    const months=fmMonths(fmToday(),FM_LOAD_MONTHS);
+    const rs=await Promise.all(months.map(ym=>jrApi("opinion&ym="+ym,"GET")));
+    const bad=rs.find(r=>r.status!==200);
+    if(bad)throw new Error(jrErr(bad));
+    fmData={data:rs.flatMap(r=>Array.isArray(r.j.data)?r.j.data.filter(o=>o&&o.stock):[]),at:new Date().toISOString(),months};
+    fmSaveCache();
+    $("fmMsg").textContent=quiet?"":"받음: "+new Date().toLocaleTimeString("ko-KR");
+  }catch(e){$("fmMsg").textContent="서버에서 받지 못했습니다("+e.message+"). 마지막으로 받은 내용을 보여줍니다.";}
+  finally{fmBusy=false;fmRenderAll();}
+}
+// 의견이 바뀌면 이어 보여주는 곳을 모두 다시 그린다(다시 받지 않음)
+function fmRenderAll(){
+  fmRender(); renderOpList(); renderStockWatchBtn(); jrRender();
+  if(lastHoldings.length)showHoldings(lastHoldings);
+}
+const fmDot=o=>`<span class="fm-dot" style="background:${FM_DIR_COL[o.direction]||"var(--muted)"}"></span>`;
+// 다른 카드에 붙는 한 줄(방향·확신·요지). 누르면 투자 의견 카드에서 펼친다. block이면 줄을 따로 쓴다
+function fmLinkHtml(code,block){
+  const o=fmCurrent(fmData.data||[],code,fmToday());
+  if(!o)return "";
+  const s=`<span class="fm-link" title="투자연구소 '투자 의견'에서 근거·반대 의견 보기. 의견일 뿐 주문 지시가 아닙니다" onclick="fmShow('${o.id}')">${fmDot(o)}의견: ${esc(fmLine(o))}</span>`;
+  return block?`<div style="flex-basis:100%;margin-top:2px">${s}</div>`:s;
+}
+function fmShow(id){
+  fmOpen=id; $("fmFCode").value=""; $("fmFState").value=""; $("fmFPeriod").value="12";
+  switchDept("research"); fmRender();
+  const el=$("fm_"+id); if(el)el.scrollIntoView({behavior:"smooth",block:"center"});
+}
+function fmToggle(id){fmOpen=fmOpen===id?null:id;fmJudgeEdit=null;fmRender();}
+function fmPut(item){
+  const i=fmData.data.findIndex(o=>o.id===item.id);
+  if(i>=0)fmData.data[i]=item;else fmData.data.push(item);
+}
+const fmHttp=u=>/^https?:\/\//.test(String(u||""));
+function fmRowHtml(o,today){
+  const s=fmState(o,today), w=fmWaiting(o,today);
+  const tags=[`<span class="jr-tag">${s}</span>`];
+  if(w)tags.push(`<span class="jr-tag warn">판정 대기</span>`);
+  if(o.judge)tags.push(`<span class="jr-tag">사후 판정 ${esc(String(o.judge.result))}</span>`);
+  const n=fmLinkedPs(o.id).length;
+  if(n)tags.push(`<span class="jr-tag">매매 ${n}건 연결</span>`);
+  return `<div class="jr-row${s==="유효"?"":" fm-off"}" id="fm_${o.id}">
+    <div class="jr-line fm-line" onclick="fmToggle('${o.id}')"><b>${fmDot(o)}${esc(String(o.stock.name))}</b>
+      <span class="hint" style="margin:0">${o.stock.code} · ${esc(String(o.held))} · ${esc(String(o.horizon))} · ${fmKstDate(o.createdAt)} 작성</span>
+      <span>${esc(String(o.direction))} · 확신 <b style="font-size:15px">${esc(String(o.confidence))}</b></span> ${tags.join(" ")}
+      <span class="hint" style="margin:0 0 0 auto">다시 볼 날 ${esc(String(o.revisitDate||"-"))}</span></div>
+    <div class="fm-sum">${esc(String(o.summary))}</div>
+    ${fmOpen===o.id?fmDetailHtml(o,today):""}</div>`;
+}
+function fmDetailHtml(o,today){
+  const li=a=>(a||[]).map(x=>`<li>${esc(String(x))}</li>`).join("");
+  const ev=(o.evidence||[]).map(e=>`<li><span class="jr-tag">${esc(String(e.type))}</span> ${esc(String(e.content))}
+    <div class="hint" style="margin:2px 0 0">${esc(String(e.source))} · ${esc(String(e.date))}${fmHttp(e.link)?` · <a href="${escAttr(e.link)}" target="_blank" rel="noopener">링크</a>`:""}</div></li>`).join("");
+  return `<div class="fm-det">
+    <div class="fm-two"><div><div class="fm-h" style="margin-top:0">근거 ${(o.evidence||[]).length}개</div><ul>${ev}</ul></div>
+      <div><div class="fm-h" style="margin-top:0">반대 의견(틀릴 수 있는 이유) ${(o.counter||[]).length}개</div><ul>${li(o.counter)}</ul></div></div>
+    <div class="fm-h">무엇이 바뀌면 다시 보나</div><ul>${li(o.revisitIf)}</ul>
+    ${o.unverified&&o.unverified.length?`<div class="fm-h">확인 못 한 것</div><ul>${li(o.unverified)}</ul>`:""}
+    ${o.costNote?`<div class="fm-h">비용 메모</div><div>${esc(String(o.costNote))}</div>`:""}
+    <div class="fm-h">사후 판정</div>${fmJudgeHtml(o,today)}
+    <div class="fm-h">이 의견과 이어진 매매</div>${fmTradesHtml(o)}
+    <div class="hint">작성 ${new Date(o.createdAt).toLocaleString("ko-KR")} · id ${esc(o.id)}${o.by?` · 마지막 저장 ${esc(String(o.by))}`:""}</div>
+  </div>`;
+}
+function fmJudgeHtml(o,today){
+  const j=o.judge;
+  const cur=j?`<div><b>${esc(String(j.result))}</b>${j.memo?" — "+esc(String(j.memo)):""}</div>`
+    :`<div class="hint" style="margin:0">${fmWaiting(o,today)?"다시 볼 날이 되어 판정을 기다립니다(보통 투자팀이 적음).":`다시 볼 날(${esc(String(o.revisitDate||"-"))})에 맞았는지 적습니다(보통 투자팀이 적음).`}</div>`;
+  if(fmJudgeEdit!==o.id)return cur+`<button class="ghost" style="margin-top:4px" onclick="fmJudgeEdit='${o.id}';fmRender()">${j?"사후 판정 고치기":"사후 판정 직접 적기"}</button>`;
+  const opts=JournalCoreOr("OP_JUDGE",["맞음","틀림","판단 불가"]).map(v=>`<option${j&&j.result===v?" selected":""}>${v}</option>`).join("");
+  return cur+`<div class="jr-form"><span>결과</span><select id="fmJ_r" style="width:160px">${opts}</select>
+    <span>메모</span><textarea id="fmJ_m" placeholder="무엇이 맞고 틀렸는지(지시 문장은 저장되지 않음)">${esc(String((j&&j.memo)||""))}</textarea>
+    <span></span><div><button onclick="fmSaveJudge('${o.id}')">저장</button> <button class="ghost" onclick="fmJudgeEdit=null;fmRender()">취소</button>
+      <div class="hint" id="fmJ_msg"></div></div></div>`;
+}
+// lib/journal-core.js를 못 불렀을 때(오프라인 등)도 화면이 멈추지 않게. 검사는 서버가 한 번 더 한다
+const JournalCoreOr=(k,def)=>window.JournalCore&&JournalCore[k]?JournalCore[k]:def;
+async function fmSaveJudge(id){
+  const judge={result:$("fmJ_r").value,memo:$("fmJ_m").value}, msg=$("fmJ_msg");
+  // 서버와 같은 검사(지시 문장 등). 걸리면 보내지 않고, 적던 글은 그대로 둔다
+  const chk=window.JournalCore?JournalCore.checkJudge(judge):{errors:[]};
+  if(chk.errors.length){msg.style.color="var(--danger)";msg.textContent="저장하지 않았습니다: "+chk.errors.join(", ");return;}
+  msg.style.color=""; msg.textContent="저장 중…";
+  try{
+    const r=await jrApi("opinion","POST",{op:"judge",id,judge});
+    if(r.status!==200){msg.style.color="var(--danger)";msg.textContent="저장하지 못했습니다: "+jrErr(r);return;}
+    fmPut(r.j.item); fmJudgeEdit=null; fmSaveCache(); fmRenderAll();
+  }catch(e){msg.style.color="var(--danger)";msg.textContent="저장하지 못했습니다(연결 실패). 적은 내용은 그대로 있습니다.";}
+}
+// 이 의견을 연결한 매매 건(매매 기록 카드에서 연결)
+function fmLinkedPs(id){
+  return (jrLast.ps||[]).filter(p=>{const n=jrLast.map[p.id];return n&&(n.opinionIds||[]).includes(id);});
+}
+function fmTradesHtml(o){
+  const ps=fmLinkedPs(o.id);
+  if(!ps.length)return `<div class="hint" style="margin:0">연결된 매매 없음. 재무부 "매매 기록·복기"에서 그 건의 "적기" → "연결 의견"으로 잇습니다.</div>`;
+  return ps.map(p=>`<div>${esc(p.name||p.code)} <span class="hint" style="margin:0">${esc(p.acct)} · ${p.firstDate?jrDate(p.firstDate):"시작 모름"}${p.exitDate?" → "+jrDate(p.exitDate):" 보유 중"}</span>
+    ${typeof p.realized==="number"?" · 비용 뺀 손익 "+jrSigned(p.realized):""}</div>`).join("");
+}
+function fmScoreHtml(ops){
+  const tr=fmScore(ops).map(r=>`<tr class="${r.dim?"fm-dim":""}"><td><b>${r.conf}</b></td>
+    <td>${r.n}건 (맞음 ${r.hit} / 틀림 ${r.miss})${r.unknown?` · 판단 불가 ${r.unknown}`:""}</td><td>${r.rate==null?"-":r.rate.toFixed(0)+"%"}</td></tr>`).join("");
+  return `<table class="jr-mon"><thead><tr><th>확신 정도</th><th>사후 판정</th><th>맞은 비율</th></tr></thead><tbody>${tr}</tbody></table>
+    <div class="hint">맞은 비율 = 맞음 ÷ (맞음 + 틀림). 판정 ${FM_MIN_N}건 미만은 우연이 섞여 흐리게 보입니다. 확신이 높은 의견이 더 자주 맞아야 확신 표시를 믿을 수 있습니다.
+      받아 온 최근 ${FM_LOAD_MONTHS}개월 의견만 셉니다.</div>`;
+}
+function fmRender(){
+  if(!$("fmList"))return;
+  const today=fmToday(), ops=fmSort(fmData.data||[]);
+  const sel=$("fmFCode"), cur=sel.value;
+  const names=new Map(ops.map(o=>[o.stock.code,o.stock.name]));
+  sel.innerHTML=`<option value="">모든 종목</option>`+[...names].map(([c,n])=>`<option value="${escAttr(c)}"${c===cur?" selected":""}>${esc(String(n))} ${esc(c)}</option>`).join("");
+  const st=$("fmFState").value, since=fmMonths(today,+$("fmFPeriod").value||3).pop();
+  const list=ops.filter(o=>(!sel.value||o.stock.code===sel.value)
+    &&fmKstDate(o.createdAt).slice(0,7).replace("-","")>=since
+    &&(!st||(st==="판정 대기"?fmWaiting(o,today):fmState(o,today)===st)));
+  $("fmList").innerHTML=list.map(o=>fmRowHtml(o,today)).join("")
+    ||`<div class="hint">${ops.length?"고른 조건에 맞는 의견이 없습니다.":"아직 의견이 없습니다. 투자팀이 의견을 올리면 여기 보입니다."}</div>`;
+  $("fmScore").innerHTML=fmScoreHtml(ops);
+  const valid=ops.filter(o=>fmState(o,today)==="유효").length, wait=ops.filter(o=>fmWaiting(o,today)).length;
+  $("fmStat").textContent=ops.length?`유효 ${valid}건${wait?` · 판정 대기 ${wait}건`:""}`:"";
+  $("fmInfo").textContent=`의견 ${ops.length}개(최근 ${FM_LOAD_MONTHS}개월)`+(fmData.at?` · 서버에서 받은 때 ${new Date(fmData.at).toLocaleString("ko-KR")}`:" · 아직 서버에서 받지 않음");
+}
+// 매매 기록 "적기"의 연결 의견 고르기. 후보 = 같은 종목이고 보유 기간과 의견 유효 기간이 겹치는 것. 자동 연결은 하지 않는다
+function fmPickHtml(p,note){
+  const linked=(note&&note.opinionIds)||[], ops=fmData.data||[];
+  const cands=fmCandidates(ops,p,fmToday());
+  const ids=[...new Set([...cands.map(o=>o.id),...linked])];
+  if(!ids.length)return `<span class="hint" style="margin:0">이 종목·보유 기간에 겹치는 투자 의견이 없습니다.</span>`;
+  return ids.map(id=>{
+    const o=ops.find(x=>x.id===id);
+    const t=o?`${fmKstDate(o.createdAt)} ${fmDot(o)}${esc(fmLine(o))}`:`${esc(id)} (받아 온 기간 밖)`;
+    return `<label class="mk" style="display:flex"><input type="checkbox" name="jrE_op" value="${escAttr(id)}"${linked.includes(id)?" checked":""}>${t}</label>`;
+  }).join("");
+}
+// 연결한 의견 한 줄씩(매매 기록 "자세히")
+function fmLinkedListHtml(note){
+  const ids=(note&&note.opinionIds)||[];
+  if(!ids.length)return "";
+  return "<b>연결 의견</b> "+ids.map(id=>{
+    const o=(fmData.data||[]).find(x=>x.id===id);
+    return o?`<span class="fm-link" onclick="fmShow('${o.id}')">${fmDot(o)}${esc(fmLine(o))}</span>`:esc(id);
+  }).join(" / ");
+}
+// 월별 복기 아래: 의견을 연결한 매매 vs 연결 없는 매매
+function fmLinkStatsHtml(ps,map){
+  const s=fmLinkStats(ps,map);
+  const g=(t,x)=>`${t} ${x.n}건${x.n?` (이익 ${x.win}) · 비용 뺀 손익 ${jrSigned(x.pnl)} · 건당 평균 ${jrSigned(x.pnl/x.n)}`:""}`;
+  const dim=s.linked.n+s.unlinked.n<FM_MIN_N;
+  return `<div class="hint${dim?" fm-dim":""}" style="margin-top:6px">판 몫이 있는 매매 — ${g("의견 연결",s.linked)} / ${g("연결 없음",s.unlinked)}.
+    ${dim?`합쳐 ${FM_MIN_N}건 미만이라 우연이 섞입니다. `:""}확신 정도별 성적표는 투자연구소 "투자 의견" 카드에 있습니다.</div>`;
+}
+
 /* ===== 매매 기록·복기 =====
    원본은 서버(/api/journal, Upstash KV — 투자팀도 같이 읽고 씀). localStorage jrCache는 마지막으로 받은 사본이라
    백업 파일에 들어가고 서버가 안 될 때도 보이지만, 복원해도 서버에 올리지 않는다(서버가 원본).
@@ -4848,6 +5066,8 @@ function jrRowHtml(p,note,h){
   if(p.startUnknown)tags.push(`<span class="jr-tag warn" title="조회 범위 앞부터 들고 있던 몫이 있어 평균 매수가를 모릅니다. 내 계좌 현황 기간을 첫 매수일부터로 넓혀 다시 가져오세요.">시작 기록 없음</span>`);
   if(p.qtyMismatch)tags.push(`<span class="jr-tag warn" title="체결로 센 수량(${p.openQty}주)과 잔고(${p.balQty==null?"없음":p.balQty+"주"})가 다릅니다. 액면분할·계좌 이체·조회 범위를 확인하세요.">수량 안 맞음</span>`);
   ((note&&note.mistakes)||[]).forEach(m=>tags.push(`<span class="jr-tag mk">${esc(m)}</span>`));
+  const opn=((note&&note.opinionIds)||[]).length;
+  if(opn)tags.push(`<span class="jr-tag">의견 ${opn}개 연결</span>`);
   const hz=jrHorizonHtml(p,note);
   const who=note?`<span class="hint" style="margin:0">${esc(String(note.by||""))} 적음</span>`:"";
   const days=p.holdDays!=null?`${p.holdDays}일`:"";
@@ -4874,6 +5094,7 @@ function jrDetailHtml(p,note,h){
     v("목표가",note.target===null?"정하지 않음":note.target!=null?jrWon(note.target)+"원":"");
     v("규칙 지킴",note.rule);
     v("교훈",note.lesson);
+    const ol=fmLinkedListHtml(note); if(ol)L.push(ol);
     L.push(`<span style="font-size:12px">${esc(String(note.by||""))} · ${note.updatedAt?new Date(note.updatedAt).toLocaleString("ko-KR"):""} · rev ${note.rev||0}</span>`);
   }
   return `<div class="jr-det">${L.join("<br>")}</div>`;
@@ -4891,6 +5112,7 @@ function jrFormHtml(p,note){
     <span>규칙 지킴?</span><select id="jrE_r" style="width:140px">${opt(["","예","아니오","일부"],n.rule)}</select>
     <span>실수 종류</span><div>${mk}<br><input id="jrE_mx" placeholder="그 밖(쉼표로 여러 개)" style="width:280px" value="${escAttr(extra)}"></div>
     <span>한 줄 교훈</span><textarea id="jrE_ls">${esc(String(n.lesson||""))}</textarea>
+    <span>연결 의견</span><div>${fmPickHtml(p,n)}</div>
     <span></span><div><button onclick="jrSavePos()">저장</button> <button class="ghost" onclick="jrStartEdit(null)">취소</button>
       <div class="hint" id="jrE_msg" style="${cf?"color:#f5a623":""}">${cf?jrConflictHtml(cf):""}</div></div>
   </div>`;
@@ -4907,7 +5129,8 @@ async function jrSavePos(){
     .concat($("jrE_mx").value.split(",").map(s=>s.trim()).filter(Boolean));
   const item={id:note?note.id:p.id,acct:p.acct,code:p.code,name:String(p.name||"").slice(0,50),status:p.status,
     horizon:$("jrE_h").value,thesis:$("jrE_th").value,stop:numOrNull($("jrE_st").value),target:numOrNull($("jrE_tg").value),
-    rule:$("jrE_r").value,mistakes:[...new Set(mk)],lesson:$("jrE_ls").value};
+    rule:$("jrE_r").value,mistakes:[...new Set(mk)],lesson:$("jrE_ls").value,
+    opinionIds:[...document.querySelectorAll("input[name=jrE_op]:checked")].map(x=>x.value)};
   const rev=cf?cf.rev:(note?note.rev:0);
   const msg=$("jrE_msg"); msg.style.color=""; msg.textContent="저장 중…";
   try{
@@ -4961,7 +5184,7 @@ function jrMonthHtml(ps,map){
       <td>${r.n?jrSigned(r.pnl):""}</td><td>${r.top.map(esc).join(", ")||"-"}</td><td>${fix}</td></tr>`;
   }).join("");
   return `<table class="jr-mon"><thead><tr><th>달</th><th>판 건(부분 청산 포함)</th><th>비용 뺀 손익</th><th>가장 많은 실수</th><th>다음 달 고칠 것</th></tr></thead><tbody>${body}</tbody></table>
-    <div class="hint">그 달에 판 건마다 1건, 이익·손해는 그 달 매도 손익 합으로 셉니다. 시작 기록이 없어 손익을 모르는 건은 합계에서 뺍니다.</div>`;
+    <div class="hint">그 달에 판 건마다 1건, 이익·손해는 그 달 매도 손익 합으로 셉니다. 시작 기록이 없어 손익을 모르는 건은 합계에서 뺍니다.</div>`+fmLinkStatsHtml(ps,map);
 }
 async function jrSaveMonth(ym){
   const m=(jrData.month||{})[ym], cf=jrConflict["m:"+ym];
@@ -5001,6 +5224,8 @@ function jrRender(){
     +(imp?` · 마지막 가져오기 ${new Date(imp).toLocaleString("ko-KR")}`:"")
     +(jrData.at?` · 서버에서 받은 때 ${new Date(jrData.at).toLocaleString("ko-KR")}`:" · 아직 서버에서 받지 않음")
     +(holds?"":" · 잔고를 불러오면 보유 수량과 맞춰 봅니다");
+  const wait=(fmData.data||[]).filter(o=>fmWaiting(o,fmToday())).length;
+  if(wait)$("jrInfo").textContent+=` · 판정 대기 의견 ${wait}건(투자연구소 "투자 의견")`;
 }
 jrRender();
 
@@ -5023,7 +5248,7 @@ function applyNewDay(prev){
   renderExpAll(); // 월 지출 목록의 오늘·지난 날짜 표시(expDayCls)
   renderScheds(); // 구글 일정 목록은 '오늘 이후'만 보여주므로 날이 바뀌면 다시 그린다
   renderLossGuard(); // 오늘·이번 주·이번 달 범위와 "오늘 조회 전" 표시가 날짜에 달렸다
-  jrRender(); // 보유 중 건의 보유 일수
+  fmRenderAll(); // 의견 상태(기간 지남·판정 대기)가 날짜에 달렸다. 매매 기록(보유 일수)도 여기서 다시 그린다
   if(gcalOn())gcalRefresh();
 }
 function checkDayChange(){
@@ -5063,6 +5288,8 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)fdSync(tru
 watchCheckServer();
 // 매매 기록은 서버가 원본이라 열 때 한 번 조용히 받는다(투자팀이 적은 것 반영)
 jrLoad(true);
+// 투자 의견도 서버가 원본. 다른 카드가 이 값을 쓰므로 받은 뒤 함께 다시 그린다(fmRenderAll)
+fmRender(); fmLoad(true);
 
 // 홈 화면에 추가(PWA)용. file://과 비보안 출처에서는 등록되지 않으므로 조용히 넘어간다.
 if("serviceWorker" in navigator && location.protocol!=="file:"){
