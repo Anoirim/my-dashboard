@@ -51,6 +51,12 @@ t("한 줄 문구에 지시 낱말이 없다", () => {
   assert.deepStrictEqual(C.findDirectives(line), []);
 });
 
+t("보유종목 표 작은 표시: 확신 첫 글자만", () => {
+  assert.strictEqual(F.fmMarkText(op("20261201-000001-1")), "보");
+  assert.strictEqual(F.fmMarkText({ confidence: "높음" }), "높");
+  assert.strictEqual(F.fmMarkText({}), "");
+});
+
 t("성적표: 확신별 맞음÷(맞음+틀림), 판단 불가 따로, 30건 미만 흐리게", () => {
   const J = (r) => ({ judge: { result: r } });
   const ops = [

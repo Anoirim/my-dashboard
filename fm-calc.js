@@ -35,6 +35,8 @@ function fmCurrent(ops,code,todayDash){
 }
 // 한 줄: 방향 · 확신 · 요지. 요지는 서버 검사(지시 문장 거부)를 거친 글 그대로
 const fmLine=o=>`${o.direction} · 확신 ${o.confidence} · ${o.summary}`;
+// 보유종목 표의 작은 표시 글자: 확신 첫 글자(높·보·낮). 방향은 색 점으로 따로 보인다
+const fmMarkText=o=>String(o.confidence||"").slice(0,1);
 
 // 확신 정도별 성적표. 맞음÷(맞음+틀림), 판단 불가는 따로 센다. 판정 없는 의견은 넣지 않는다
 function fmScore(ops){
@@ -77,4 +79,4 @@ function fmBrief(ops,todayDash){
   return {items,waiting:ops.filter(o=>fmWaiting(o,todayDash)).length};
 }
 
-if(typeof module!=="undefined"&&module.exports)module.exports={FM_MIN_N,FM_LOAD_MONTHS,FM_BRIEF_MONTHS,FM_CONF,fmKstDate,fmToday,fmMonths,fmState,fmWaiting,fmSort,fmCurrent,fmLine,fmScore,fmCandidates,fmLinkStats,fmBrief};
+if(typeof module!=="undefined"&&module.exports)module.exports={FM_MIN_N,FM_LOAD_MONTHS,FM_BRIEF_MONTHS,FM_CONF,fmKstDate,fmToday,fmMonths,fmState,fmWaiting,fmSort,fmCurrent,fmLine,fmMarkText,fmScore,fmCandidates,fmLinkStats,fmBrief};

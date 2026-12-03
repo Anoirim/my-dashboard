@@ -195,6 +195,13 @@
   .fm-h{font-weight:700;margin-top:8px}
   .fm-dim{opacity:.5}
   .fm-link{display:inline-block;font-size:13px;cursor:pointer;border-bottom:1px dotted var(--muted)}
+  /* 보유종목 표 종목 칸의 작은 의견 표시와 말풍선. 표가 가로 스크롤 칸 안이라 말풍선은 body에 고정 위치로 띄운다 */
+  .fm-mk{display:inline-flex;align-items:center;margin-left:4px;padding:0 4px;border:1px solid var(--border);border-radius:8px;font-size:11px;font-weight:700;color:var(--muted);cursor:pointer;white-space:nowrap;vertical-align:middle}
+  .fm-mk .fm-dot{width:8px;height:8px;margin-right:3px}
+  .fm-mk:hover,.fm-mk.on{border-color:var(--muted);color:var(--text)}
+  .fm-tip{display:none;position:fixed;z-index:1000;max-width:min(340px,calc(100vw - 16px));background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.5;box-shadow:0 4px 16px rgba(0,0,0,.45)}
+  .fm-tip-sub{margin-top:4px;font-size:12px;color:var(--muted)}
+  .fm-tip-sub a{color:var(--accent);cursor:pointer;white-space:nowrap}
   .jr-mon td,.jr-mon th{padding:8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
   .lg-band.near .lg-head{color:#f5a623} .lg-band.hit .lg-head{color:var(--danger)}
   .lg-band .lg-it{white-space:nowrap;margin-right:10px}
@@ -2834,7 +2841,7 @@ function renderHoldings(hs){
       : `<span class="acct">${h.account}</span>`;
     return `<tr class="${h.merged?'hrow-merged':''}">
       <td class="c">${acct}</td>
-      <td class="c"><span class="hold-link" onclick="analyzeHolding('${h.code}')" title="주식분석에서 조회">${h.name}</span><span style="color:var(--muted);font-size:10px"> ${h.code}</span>${h.merged?"":lgLongHtml(h)+fmLinkHtml(h.code,true)}</td>
+      <td class="c"><span class="hold-link" onclick="analyzeHolding('${h.code}')" title="주식분석에서 조회">${h.name}</span><span style="color:var(--muted);font-size:10px"> ${h.code}</span>${h.merged?"":lgLongHtml(h)+fmMarkHtml(h.code)}</td>
       <td class="c">${h.qty.toLocaleString()}</td>
       <td><div class="pricecell">
         <span>${won(h.avg)}</span><span class="delta" style="color:var(--muted)">${bepTxt}</span>
@@ -4834,6 +4841,58 @@ function fmLinkHtml(code,block){
   const s=`<span class="fm-link" title="투자연구소 '투자 의견'에서 근거·반대 의견 보기. 의견일 뿐 주문 지시가 아닙니다" onclick="fmShow('${o.id}')">${fmDot(o)}의견: ${esc(fmLine(o))}</span>`;
   return block?`<div style="flex-basis:100%;margin-top:2px">${s}</div>`:s;
 }
+// 보유종목 표 종목 칸의 작은 표시(방향 색 점 + 확신 첫 글자). 마우스를 올리거나 누르면 한 줄 말풍선,
+// 말풍선 링크나 두 번째 누르기로 투자 의견 카드로 간다. 다른 카드(시초가 판정·주식 분석)는 fmLinkHtml 그대로
+function fmMarkHtml(code){
+  const o=fmCurrent(fmData.data||[],code,fmToday());
+  if(!o)return "";
+  return `<span class="fm-mk" data-fm="${o.id}" role="button" aria-label="투자 의견 ${esc(String(o.direction))} · 확신 ${esc(String(o.confidence))}" onmouseenter="fmTipHover(this,1)" onmouseleave="fmTipHover(this,0)" onclick="fmMarkTap(event,this)">${fmDot(o)}${esc(fmMarkText(o))}</span>`;
+}
+var fmTipFor=null, fmTipT=0;
+function fmTipEl(){
+  let t=$("fmTip");
+  if(!t){
+    t=document.createElement("div"); t.id="fmTip"; t.className="fm-tip";
+    t.onmouseenter=()=>clearTimeout(fmTipT); t.onmouseleave=()=>fmTipHide(300);
+    document.body.appendChild(t);
+  }
+  return t;
+}
+function fmTipShow(mk){
+  const o=(fmData.data||[]).find(x=>x.id===mk.dataset.fm);
+  if(!o)return;
+  const t=fmTipEl(); clearTimeout(fmTipT);
+  if(fmTipFor&&fmTipFor!==mk)fmTipFor.classList.remove("on");
+  t.innerHTML=`<div>${fmDot(o)}${esc(fmLine(o))}</div><div class="fm-tip-sub">의견일 뿐 주문 지시가 아닙니다 · <a onclick="fmTipGo()">투자 의견 카드에서 보기 →</a></div>`;
+  t.style.display="block"; fmTipFor=mk; mk.classList.add("on");
+  const r=mk.getBoundingClientRect(), w=t.offsetWidth, h=t.offsetHeight;
+  const y=r.bottom+6+h>innerHeight-8?Math.max(8,r.top-h-6):r.bottom+6;
+  t.style.left=Math.max(8,Math.min(r.left,innerWidth-w-8))+"px"; t.style.top=y+"px";
+}
+function fmTipHide(ms){
+  clearTimeout(fmTipT);
+  fmTipT=setTimeout(()=>{
+    const t=$("fmTip"); if(t)t.style.display="none";
+    if(fmTipFor)fmTipFor.classList.remove("on");
+    fmTipFor=null;
+  },ms||0);
+}
+// 마우스가 있는 기기만 올리기로 연다(그 뒤 누르면 카드로 이동). 휴대폰은 누르기로 열고 한 번 더 누르면 이동, 바깥을 누르면 닫는다
+function fmTipHover(mk,on){
+  if(!matchMedia("(hover:hover)").matches)return;
+  if(on)fmTipShow(mk);else fmTipHide(300);
+}
+function fmMarkTap(ev,mk){
+  ev.stopPropagation();
+  if(fmTipFor===mk)fmTipGo();else fmTipShow(mk);
+}
+function fmTipGo(){
+  const id=fmTipFor&&fmTipFor.dataset.fm;
+  fmTipHide();
+  if(id)fmShow(id);
+}
+document.addEventListener("click",e=>{if(fmTipFor&&!e.target.closest("#fmTip,.fm-mk"))fmTipHide();});
+addEventListener("scroll",()=>{if(fmTipFor)fmTipHide();},true);
 function fmShow(id){
   fmOpen=id; $("fmFCode").value=""; $("fmFState").value=""; $("fmFPeriod").value="12";
   switchDept("research"); fmRender();
