@@ -4076,7 +4076,7 @@ const OP_COLOR={flat:"var(--muted)",no:"var(--danger)",up:"var(--accent2)",up2:"
 // 과거 검증에서 효과 없다고 나온 규칙(2026-12-03 주인 결정). 판정·계산은 그대로 두고 화면에서만 흐리게 + 표시를 붙인다
 const OP_NO_EFFECT={rules:[2,3,5],tag:"효과 없음(검증 2026-12-03)"};
 // 이 기기에 과거 검증 결과가 없을 때 "아직 모름" 대신 쓰는 서버 검증 결과(투자팀 2026-12-03, 관심종목 10개·12개월)
-const OP_VERIFIED={1:"검증 2026-12-03: 방향 맞음",4:"검증 2026-12-03: 보류(차이 작음)",7:"검증 2026-12-03: 방향 맞음"};
+const OP_VERIFIED={1:"검증 2026-12-03: 방향 맞음",4:"검증 2026-12-03: 보류(차이 작음)",7:"조심 표시(검증 2026-12-03: 내리는 장에서 맞음, 오르는 장에서는 반대로 나올 수 있음)"};
 let watchStocks=JSON.parse(localStorage.getItem("watchStocks")||"[]"); // [{code,name}]
 let opFlatPct=+localStorage.getItem("opFlatPct")||1;
 let opBusy=false;
