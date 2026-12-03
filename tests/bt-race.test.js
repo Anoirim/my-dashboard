@@ -1,30 +1,7 @@
 // 과거 검증 "손절·목표 먼저 닿은 쪽" 계산 단위 테스트. 실행: node tests/bt-race.test.js
-// index.html의 인라인 스크립트에서 순수 계산 함수만 꺼내 실행한다(화면·KIS 호출 없음)
-const fs = require("fs");
-const path = require("path");
+// 계산은 bt-calc.js(화면·서버 공용)에 있다. 화면·KIS 호출 없음
 const assert = require("assert");
-
-const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
-
-// "function 이름(" 또는 "const 이름=" 으로 시작하는 최상위 선언을 괄호 짝으로 잘라낸다
-function extract(name) {
-  const fn = html.indexOf(`\nfunction ${name}(`);
-  if (fn >= 0) {
-    let i = html.indexOf("{", fn), depth = 0;
-    for (; i < html.length; i++) {
-      if (html[i] === "{") depth++;
-      else if (html[i] === "}" && --depth === 0) break;
-    }
-    return html.slice(fn + 1, i + 1);
-  }
-  const c = html.indexOf(`\nconst ${name}=`);
-  if (c < 0) throw new Error(`${name}을 index.html에서 찾지 못함`);
-  return html.slice(c + 1, html.indexOf("\n", c + 1));
-}
-
-const names = ["BT_MIN_N", "BR_DEFAULT", "BR_VI_GAP_MIN", "BR_LIMIT_NEAR", "BR_SKIP", "brMin",
-  "btSkipCause", "btRace", "btRaceRet", "btBreakeven", "btRaceStats"];
-const api = new Function(names.map(extract).join("\n") + `\nreturn {${names.join(",")}};`)();
+const api = require("../bt-calc.js");
 const { btRace, btRaceRet, btBreakeven, btRaceStats, btSkipCause } = api;
 
 let pass = 0;

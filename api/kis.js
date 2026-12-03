@@ -7,6 +7,7 @@
 //   balance 잔고 · trades(from,to) 체결내역 · realized(from,to) 일별 실현손익 · index(code) 지수 일봉
 //   macro(stat,item | kind=list/items) 한국은행 ECOS · news(q) 구글 뉴스 RSS
 //   opBrief(flat) 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장(lib/op-brief.js)
+//   backtest(codes, months, signal, flat, race·stop·rr·fee·tax, budget) 시초가 판정 과거 검증(lib/bt-run.js, 이어 받기)
 // 주문 기능은 없다(조회 전용). 읽기 전용 토큰(DASH_READ_TOKEN)은 lib/dash-auth.js의 READ_ACTIONS만 쓸 수 있다
 
 const IS_MOCK = /^(mock|vts|모의)$/i.test(process.env.KIS_ENV || "");
@@ -692,6 +693,7 @@ async function getRealized(from, to, codeFrom) {
 // 접근 검사는 sync.js와 공용(lib/dash-auth.js). DASH_TOKEN 미설정이면 통과, DASH_READ_TOKEN은 읽기 동작만
 const { rejectByAuth } = require("../lib/dash-auth.js");
 const { buildOpBrief } = require("../lib/op-brief.js");
+const { parseBacktestQuery, runServerBacktest } = require("../lib/bt-run.js");
 
 // Upstash 명령을 JSON 배열 본문으로 보낸다. 판정 캐시는 값이 길어 URL 경로(kvSet)에 넣지 않는다
 async function kvCmd(args) {
@@ -724,6 +726,21 @@ module.exports = async function handler(req, res) {
         kvSet: (k, v, ex) => kvCmd(["SET", k, v, "EX", String(ex)]),
         getIndex, getDaily, getMinutes, sleep, today,
       }, { flat: flat > 0 ? flat : 1 }));
+      return;
+    }
+
+    // 시초가 판정 과거 검증. 시간 안에 다 못 받으면 status "continue" — 같은 주소로 다시 부르면 이어서 받는다(lib/bt-run.js)
+    if (action === "backtest") {
+      const opt = parseBacktestQuery(req.query);
+      if (opt.error) return res.status(400).json({ error: opt.error });
+      res.status(200).json(await runServerBacktest({
+        hasKv: !!(KV_URL && KV_TOKEN),
+        kvMget: (keys) => kvCmd(["MGET", ...keys]),
+        kvSet: (k, v, ex) => kvCmd(["SET", k, v, "EX", String(ex)]),
+        kvLock: async (k, ex) => (await kvCmd(["SET", k, "1", "NX", "EX", String(ex)])) === "OK",
+        kvDel: (k) => kvCmd(["DEL", k]),
+        getDaily, getMinutes, sleep, today, now: Date.now,
+      }, opt));
       return;
     }
 
@@ -816,5 +833,6 @@ module.exports = async function handler(req, res) {
     res.status(500).json({ error: e.message });
   }
 };
-// opBrief 첫 계산은 관심종목마다 KIS를 여러 번 불러 수십 초가 걸릴 수 있다(검증 필요: CommonJS에서 이 설정을 읽는지)
+// opBrief 첫 계산은 관심종목마다 KIS를 여러 번 불러 수십 초가 걸릴 수 있다(검증 필요: CommonJS에서 이 설정을 읽는지).
+// backtest는 이 60초 안에 끝나도록 budget(기본 30초)까지만 받고 멈춘다(lib/bt-run.js BT_BUDGET)
 module.exports.config = { maxDuration: 60 };

@@ -83,8 +83,9 @@ async function call(h, rq) { const r = res(); await h(rq, r); return r; }
     assert.strictEqual(authLevel(req(FULL), { ...env, DASH_JOURNAL_TOKEN: FULL }), "full");
     assert.strictEqual(authLevel(req(JOURNAL), { DASH_TOKEN: FULL, DASH_READ_TOKEN: READ }), null);
   });
-  await test("journal 허용 목록 = 읽기 4가지 + daily", () => {
-    assert.deepStrictEqual(JOURNAL_ACTIONS, ["opBrief", "balance", "trades", "realized", "daily"]);
+  await test("journal 허용 목록 = 읽기 4가지 + daily + backtest(과거 검증은 읽기 토큰에 없음)", () => {
+    assert.deepStrictEqual(JOURNAL_ACTIONS, ["opBrief", "balance", "trades", "realized", "daily", "backtest"]);
+    assert.ok(!READ_ACTIONS.includes("backtest"));
   });
 
   // 표: 토큰 4종 × 동작. KV가 없어 인증을 지난 요청은 opBrief 200(no_store)·sync 503·journal 503에서 멈춘다.
@@ -96,7 +97,10 @@ async function call(h, rq) { const r = res(); await h(rq, r); return r; }
     ["kis daily", kis, { action: "daily", symbol: "x" }, "GET", 400],
     ["kis minute", kis, { action: "minute", symbol: "x" }, "GET", PASS],
     ["kis price", kis, { action: "price", symbol: "x" }, "GET", PASS],
+    ["kis backtest", kis, { action: "backtest" }, "GET", 400], // codes가 없어 입력 검사(400)에서 멈춘다 = 인증 통과
     ["kis order(가상)", kis, { action: "order", symbol: "x" }, "GET", PASS],
+    ["kis orderCash(가상)", kis, { action: "orderCash", symbol: "x" }, "GET", PASS],
+    ["kis sell(가상)", kis, { action: "sell", symbol: "x" }, "GET", PASS],
     ["kis journal(이름 흉내)", kis, { action: "journal", symbol: "x" }, "GET", PASS],
     ["sync GET", sync, { key: "foods" }, "GET", 503],
     ["sync POST", sync, { key: "foods" }, "POST", 503],
@@ -106,7 +110,7 @@ async function call(h, rq) { const r = res(); await h(rq, r); return r; }
   const allow = {
     [FULL]: () => true,
     [READ]: (n) => n === "kis opBrief",
-    [JOURNAL]: (n) => ["kis opBrief", "kis daily", "journal GET", "journal POST"].includes(n),
+    [JOURNAL]: (n) => ["kis opBrief", "kis daily", "kis backtest", "journal GET", "journal POST"].includes(n),
   };
   for (const [tname, tok] of [["전체", FULL], ["읽기", READ], ["journal", JOURNAL], ["틀림", "wrong-token"]]) {
     for (const [name, h, query, method, passCode] of rows) {
