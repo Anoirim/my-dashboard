@@ -28,8 +28,8 @@ async function kvSetRaw(key, val) {
   if (!r.ok) throw new Error("KV 저장 실패 " + r.status);
 }
 
-// 접근 검사는 kis.js와 공용(lib/dash-auth.js). 읽기 전용 토큰은 이 저장소를 읽지도 쓰지도 못한다
-const { rejectByAuth } = require("../lib/dash-auth.js");
+// 접근 검사는 kis.js와 공용(lib/dash-auth.js). 읽기 전용·매매 기록 토큰은 이 저장소를 읽지도 쓰지도 못한다
+const { rejectByAuth, SCOPE } = require("../lib/dash-auth.js");
 
 function readBody(req) {
   if (req.body !== undefined && req.body !== null) {
@@ -50,7 +50,7 @@ module.exports = async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
 
   try {
-    if (rejectByAuth(req, res, null)) return;
+    if (rejectByAuth(req, res, SCOPE.SYNC)) return;
     if (!KV_URL || !KV_TOKEN)
       return res.status(503).json({ error: "저장소(KV)가 연결되지 않았습니다. Vercel Storage를 확인하세요." });
 

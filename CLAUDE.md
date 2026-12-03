@@ -9,9 +9,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `index.html` — HTML/CSS/JS 전부를 담은 단일 파일 (약 3,800줄). Chart.js만 CDN(cdnjs) 로드
 - `api/kis.js` — KIS(한국투자증권) OpenAPI 프록시 + 한국은행 ECOS·Google 뉴스 RSS 중계. CommonJS 핸들러 1개 (약 600줄)
 - `api/sync.js` — 기기 사이 데이터 저장소(Upstash KV). 식품 재고(`### 식품 재고 동기화`)와 서버 판정용 관심종목 사본(`### 전날 판정 요약`)
+- `api/journal.js` — 매매 기록·투자 의견 저장소(Upstash KV가 원본, `### 매매 기록·투자 의견 서버`). 처리는 `lib/journal-store.js`, 검사는 `lib/journal-core.js`
 - `op-judge.js` — 시초가 판정 계산(`OP_RULES`·`opJudge`·`longDownTrend`). 화면은 `<script src>`, 서버는 `require`로 같이 쓴다
 - `loss-guard.js` — 계좌 손실 차단 표시 계산(`lgCalc`·`lgFetchFrom` 등). 화면은 `<script src>`, 테스트는 `require`
-- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
+- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산), `journal-core.js`·`journal-store.js`(매매 기록·투자 의견). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
 - `tests/` — `node tests/<이름>.test.js`로 실행하는 단위 테스트(외부 패키지 없음)
 - `manifest.json` · `sw.js` · `icon.svg` — 홈 화면에 추가(PWA)용. 서비스 워커는 **캐시를 두지 않는다**(`sw.js` 주석). 배포한 새 코드가 바로 보여야 하기 때문이다. `icon.svg`는 XML이라 주석 안에 `--`를 쓰면 파싱이 깨진다
 
@@ -94,6 +95,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `dash_watchStocks` | 관심종목 사본 `{data:[{code,name}], updatedAt}`(만료 없음). 원본은 localStorage `watchStocks` |
 | `dash_op_YYYYMMDD` | opBrief 날짜별 판정 캐시 `{date, flatPct, items:{코드: 판정}}`(40일 만료). 전 종목 성공한 날만 저장 |
 | `kis_token_*` | KIS 접근 토큰 캐시(`kis.js` `kvSet`, 만료 있음) |
+| `dash_jr_fills` | 매매 기록 자동 체결 줄 `{data:[{id, acct, date, code, name, side, qty, amt, avg, importedAt, by}], updatedAt}`(만료 없음). id = `계좌이름\|날짜\|종목코드\|buy·sell` |
+| `dash_jr_pos` | 매매 건의 손으로 적는 칸 `{data:[{id, acct?, code?, name?, status?, horizon, thesis, stop, target, rule, mistakes, lesson, opinionIds, rev, updatedAt, by, deletedAt?}]}`(만료 없음). 삭제는 툼스톤 |
+| `dash_jr_month` | 월별 복기 메모 `{data:{"YYYY-MM":{nextFix, rev, updatedAt, by}}}`(만료 없음) |
+| `dash_fm_YYYYMM` | 그 달 투자 의견 `{data:[의견…]}`(만료 없음). 달은 의견 id 앞 날짜로 정한다 |
+
+매매 기록·투자 의견 KV는 백업에 들어가지 않는다. 다시 받을 수 없는 원본이므로 2단계 화면에 "내보내기(JSON)"를 둘 예정(설계안 5절).
 
 날짜가 바뀌는 것은 `/* ===== 날짜 바뀜 감지 ===== */`의 `applyNewDay()`가 1분 간격 + 탭 복귀 시 처리한다. 날짜에 따라 달라지는 화면을 추가하면 여기서도 다시 그려야 한다.
 
@@ -194,6 +201,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `module.exports.config={maxDuration:60}` — CommonJS에서 Vercel이 읽는지는 검증 필요(fluid compute면 기본 300초)
 - **읽기 전용 토큰** `DASH_READ_TOKEN`(`lib/dash-auth.js`): `READ_ACTIONS`(opBrief·balance·trades·realized)만 허용, 나머지 동작과 `/api/sync`는 403. 허용 목록이라 새 action은 기본 거부. 단위 테스트 `tests/dash-auth.test.js`
 
+### 매매 기록·투자 의견 서버 (`api/journal.js`, 1단계 — 화면 카드 없음)
+
+설계안 `bot/reports/20261203-dashboard-journal-design.md`. 원본은 서버 KV(투자팀은 브라우저가 없어 localStorage에 닿지 못함). 화면 카드(2·3단계)와 투자팀 파일 옮기기는 아직 없다.
+
+- `GET ?kind=fills|pos|month` → `{data, updatedAt}`, `GET ?kind=opinion[&ym=YYYYMM]` → 그 달 의견(기본 이번 달 KST)
+- `POST ?kind=fills {fills:[{acct,date,code,name,side,qty,amt}]}` — 같은 날·계좌·종목·매수/매도는 한 줄로 합치고(평균가 = 금액 합 ÷ 수량 합) 같은 id를 덮어쓴다. 계좌는 이름표만(6자리 넘는 숫자열은 거부)
+- `POST ?kind=pos {op?, item, rev}`·`?kind=month {ym, nextFix, rev}` — 항목마다 `rev`. 보낸 `rev`가 서버와 다르면 409 + `current`(조용히 덮어쓰지 않음). 매매 건 삭제는 `op:"delete"` 툼스톤뿐
+- `POST ?kind=opinion {opinion}` 같은 id면 고쳐 쓰기, `{op:"status", id, status}`·`{op:"judge", id, judge}`는 그 칸만. 의견은 지우지 않고 `status:"무효"`로 끈다. "기간 지남"은 저장하지 않고 화면이 다시 볼 날로 계산
+- 의견 검사(`validateOpinion`, 걸리면 400 + `errors`): 필수 칸, 근거마다 출처·날짜, 요지 80자, 정해진 낱말(방향·기간·확신·상태), 지시 문장. 지시 낱말 목록은 `DIRECTIVE_RULES` 한 곳이고 요지·근거 내용·반대 의견·비용 메모·사후 판정 메모를 본다. "사라지다"·"팔라듐"처럼 다른 뜻은 뒤 글자로 뺀다
+- 실제 삭제 없음: `DELETE`는 405, 모르는 `op`는 400. 저장값이 깨져 있으면 덮어쓰지 않고 500
+- 본문 200KB 넘으면 413. 오류 메시지에 본문을 넣지 않는다
+- 작성자 `by`는 토큰 단계로 서버가 붙인다(전체 = 주인, journal = 투자팀)
+- 같은 KV 값을 두 쪽이 동시에 쓰면 읽고-고쳐-쓰기 사이에 한쪽이 사라질 수 있다(Upstash REST라 트랜잭션 없음). rev 검사는 같은 항목만 막는다
+- **매매 기록 토큰** `DASH_JOURNAL_TOKEN`: `JOURNAL_ACTIONS`(읽기 4가지 + `daily`)와 `/api/journal` 읽기·쓰기만. `/api/sync`와 나머지 kis 동작은 403. 읽기 전용 토큰은 journal도 403. 전체·읽기 토큰과 같은 값이면 journal 단계는 꺼진다. sync·journal 범위는 `SCOPE` 객체로 넘겨 `?action=journal` 같은 이름 흉내가 통하지 않는다. 단위 테스트 `tests/journal-core.test.js`, 토큰 표는 `tests/dash-auth.test.js`
+
 ### 시초가 판정 백테스트 (`/* ===== 시초가 판정 백테스트 (과거 검증) ===== */`)
 
 시초가 판정 카드의 "과거 검증" 접는 칸. 관심종목을 기간(1·3·6·12개월) 동안 날마다 판정해 **09:30 매수 → 그날 종가 매도** 수익률(비용 차감)을 규칙별로 모은다(사용자 결정).
@@ -269,7 +291,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 종목코드는 영문이 섞인 6자리(`/^[0-9A-Z]{6}$/`, 예: `0117V0`)까지 허용한다.
 
-**접근 토큰**: Vercel에 `DASH_TOKEN`을 설정하면 `x-dash-token` 헤더가 같은 요청만 통과한다(`lib/dash-auth.js` `rejectByAuth`, 미설정이면 전부 통과). `DASH_READ_TOKEN`과 같으면 읽기 동작만 통과. 프론트는 `dashToken`을 저장해 `kisFetch()`가 헤더로 붙인다. 쿼리스트링으로 받지 않는다.
+**접근 토큰**: Vercel에 `DASH_TOKEN`을 설정하면 `x-dash-token` 헤더가 같은 요청만 통과한다(`lib/dash-auth.js` `rejectByAuth`, 미설정이면 전부 통과). `DASH_READ_TOKEN`과 같으면 읽기 동작만, `DASH_JOURNAL_TOKEN`과 같으면 읽기 동작·일봉·`/api/journal`만 통과. 프론트는 `dashToken`을 저장해 `kisFetch()`가 헤더로 붙인다. 쿼리스트링으로 받지 않는다.
 
 토큰은 **앱키별로** 2단 캐시(프로세스 메모리 `tokenCaches` + Vercel KV). KV에는 `{token, exp}` JSON으로 만료 시각까지 넣어, 다른 인스턴스가 읽어도 남은 수명만큼만 메모리에 둔다(예전 형식인 토큰 문자열은 5분만). KIS 토큰은 24h 유효하므로 매 호출 발급하면 안 된다. KV 미설정 시에도 메모리 캐시로 동작한다.
 

@@ -4,12 +4,13 @@
 const assert = require("assert");
 delete process.env.KV_REST_API_URL; delete process.env.UPSTASH_REDIS_REST_URL;
 process.env.KIS_APPKEY = "test-app"; process.env.KIS_APPSECRET = "test-secret"; // 가짜 값(호출 안 함)
-const FULL = "full-token-for-test", READ = "read-token-for-test";
-process.env.DASH_TOKEN = FULL; process.env.DASH_READ_TOKEN = READ;
+const FULL = "full-token-for-test", READ = "read-token-for-test", JOURNAL = "journal-token-for-test";
+process.env.DASH_TOKEN = FULL; process.env.DASH_READ_TOKEN = READ; process.env.DASH_JOURNAL_TOKEN = JOURNAL;
 
-const { authLevel, READ_ACTIONS } = require("../lib/dash-auth.js");
+const { authLevel, READ_ACTIONS, JOURNAL_ACTIONS } = require("../lib/dash-auth.js");
 const kis = require("../api/kis.js");
 const sync = require("../api/sync.js");
+const journal = require("../api/journal.js");
 
 let pass = 0;
 async function test(label, fn) { await fn(); pass++; console.log("통과:", label); }
@@ -73,5 +74,49 @@ async function call(h, rq) { const r = res(); await h(rq, r); return r; }
     assert.strictEqual((await call(sync, req("", { key: "foods" }, "POST"))).code, 401);
     assert.strictEqual((await call(sync, req(FULL, { key: "watchStocks" }, "POST"))).code, 503);
   });
+  // ===== 매매 기록 토큰(DASH_JOURNAL_TOKEN) =====
+  await test("authLevel — journal 토큰, 다른 토큰과 같은 값이면 journal 단계 없음", () => {
+    const env = { DASH_TOKEN: FULL, DASH_READ_TOKEN: READ, DASH_JOURNAL_TOKEN: JOURNAL };
+    assert.strictEqual(authLevel(req(JOURNAL), env), "journal");
+    assert.strictEqual(authLevel(req(JOURNAL + "x"), env), null);
+    assert.strictEqual(authLevel(req(READ), { ...env, DASH_JOURNAL_TOKEN: READ }), "read");
+    assert.strictEqual(authLevel(req(FULL), { ...env, DASH_JOURNAL_TOKEN: FULL }), "full");
+    assert.strictEqual(authLevel(req(JOURNAL), { DASH_TOKEN: FULL, DASH_READ_TOKEN: READ }), null);
+  });
+  await test("journal 허용 목록 = 읽기 4가지 + daily", () => {
+    assert.deepStrictEqual(JOURNAL_ACTIONS, ["opBrief", "balance", "trades", "realized", "daily"]);
+  });
+
+  // 표: 토큰 4종 × 동작. KV가 없어 인증을 지난 요청은 opBrief 200(no_store)·sync 503·journal 503에서 멈춘다.
+  // daily는 인증을 지나면 KIS를 부르므로 symbol을 틀리게 줘 입력 검사 400에서 멈춘다(= 인증 통과).
+  // "통과"는 네트워크로 나가기 직전 입력 검사에서 멈추도록 symbol을 틀리게 준 줄 — 401·403만 아니면 된다
+  const PASS = "통과";
+  const rows = [
+    ["kis opBrief", kis, { action: "opBrief" }, "GET", 200],
+    ["kis daily", kis, { action: "daily", symbol: "x" }, "GET", 400],
+    ["kis minute", kis, { action: "minute", symbol: "x" }, "GET", PASS],
+    ["kis price", kis, { action: "price", symbol: "x" }, "GET", PASS],
+    ["kis order(가상)", kis, { action: "order", symbol: "x" }, "GET", PASS],
+    ["kis journal(이름 흉내)", kis, { action: "journal", symbol: "x" }, "GET", PASS],
+    ["sync GET", sync, { key: "foods" }, "GET", 503],
+    ["sync POST", sync, { key: "foods" }, "POST", 503],
+    ["journal GET", journal, { kind: "pos" }, "GET", 503],
+    ["journal POST", journal, { kind: "pos" }, "POST", 503],
+  ];
+  const allow = {
+    [FULL]: () => true,
+    [READ]: (n) => n === "kis opBrief",
+    [JOURNAL]: (n) => ["kis opBrief", "kis daily", "journal GET", "journal POST"].includes(n),
+  };
+  for (const [tname, tok] of [["전체", FULL], ["읽기", READ], ["journal", JOURNAL], ["틀림", "wrong-token"]]) {
+    for (const [name, h, query, method, passCode] of rows) {
+      const want = tok === "wrong-token" ? 401 : allow[tok](name) ? passCode : 403;
+      await test(`표 — ${tname} 토큰 × ${name} → ${want === PASS ? "인증 통과" : want}`, async () => {
+        const r = await call(h, req(tok, query, method));
+        if (want === PASS) assert.ok(r.code !== 401 && r.code !== 403, "인증에서 막힘 " + r.code);
+        else assert.strictEqual(r.code, want, JSON.stringify(r.body));
+      });
+    }
+  }
   console.log(`\n${pass}개 통과`);
 })().catch((e) => { console.error(e); process.exit(1); });
