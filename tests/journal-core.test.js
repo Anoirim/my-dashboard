@@ -162,5 +162,18 @@ const OPN = () => ({
     assert.strictEqual(d.m.get(KEYS.pos), "{깨짐");
   });
 
+  await test("매매 건: 최대 손실/이익(excursion) 칸 검사·저장", async () => {
+    const ok = C.validatePos({ id: "가|000001|20260105", excursion: { from: "20260105", to: "20260120", basis: 10000, low: 9000, high: 12000, lowAt: "20260110", extra: 1 } });
+    assert.ok(ok.ok);
+    assert.deepStrictEqual(ok.item.excursion, { from: "20260105", to: "20260120", basis: 10000, low: 9000, high: 12000, lowAt: "20260110" });
+    assert.ok(C.validatePos({ id: "x", excursion: null }).ok);
+    assert.ok(!C.validatePos({ id: "x", excursion: { from: "20260120", to: "20260105", basis: 1, low: 1, high: 2 } }).ok); // 날짜 거꾸로
+    assert.ok(!C.validatePos({ id: "x", excursion: { from: "20260105", to: "20260120", basis: 1, low: 3, high: 2 } }).ok); // 저가 > 고가
+    const d = fakeKv();
+    const r = await post(d, "pos", { item: { id: "가|000001|20260105", excursion: ok.item.excursion } }, "주인");
+    assert.strictEqual(r.code, 200);
+    assert.strictEqual(r.body.item.excursion.high, 12000);
+  });
+
   console.log(`\n${pass}개 통과`);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -12,7 +12,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `api/journal.js` — 매매 기록·투자 의견 저장소(Upstash KV가 원본, `### 매매 기록·투자 의견 서버`). 처리는 `lib/journal-store.js`, 검사는 `lib/journal-core.js`
 - `op-judge.js` — 시초가 판정 계산(`OP_RULES`·`opJudge`·`longDownTrend`). 화면은 `<script src>`, 서버는 `require`로 같이 쓴다
 - `loss-guard.js` — 계좌 손실 차단 표시 계산(`lgCalc`·`lgFetchFrom` 등). 화면은 `<script src>`, 테스트는 `require`
-- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산), `journal-core.js`·`journal-store.js`(매매 기록·투자 의견). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
+- `journal-calc.js` — 매매 기록 계산(매매 건 묶기 `jrGroup`·기록 붙이기 `jrMatch`·월별 집계 `jrMonthly`·최대 손실/이익 `jrExcursion`). 화면은 `<script src>`, 테스트·옮기기는 `require`
+- `scripts/journal-migrate.js` — 투자팀 매매 기록 파일을 서버로 한 번 옮기는 명령(투자팀이 자기 토큰으로 실행). 바꾸기 규칙은 `lib/journal-migrate.js`
+- `lib/` — 서버 공용 코드. `dash-auth.js`(접근 토큰), `op-brief.js`(opBrief 계산), `journal-core.js`·`journal-store.js`(매매 기록·투자 의견), `journal-migrate.js`(투자팀 파일 → 서버 칸 바꾸기). `api/` 안에 두면 Vercel이 각각 함수로 만들어서 밖에 둔다
 - `tests/` — `node tests/<이름>.test.js`로 실행하는 단위 테스트(외부 패키지 없음)
 - `manifest.json` · `sw.js` · `icon.svg` — 홈 화면에 추가(PWA)용. 서비스 워커는 **캐시를 두지 않는다**(`sw.js` 주석). 배포한 새 코드가 바로 보여야 하기 때문이다. `icon.svg`는 XML이라 주석 안에 `--`를 쓰면 파싱이 깨진다
 
@@ -46,7 +48,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 |---|---|
 | 총무부 (`general`) | 타이머, 하원 일정, 스케줄러, 안약 복용(달력 — 일정·결제일·근무 함께 표시), 식품 재고 |
 | 투자연구소 (`research`) | 시장 일정, 손절 후 재매수 계산, 시초가 30분 판정, 마감 전 후보, 주식 분석 |
-| 재무부 (`fin`) | 내 계좌 현황(손실 한도 띠·체결 조회·실현손익·보유종목·자산 추이), 목표 현금 만들기, 입출금·배당 기록 |
+| 재무부 (`fin`) | 내 계좌 현황(손실 한도 띠·체결 조회·실현손익·보유종목·자산 추이), 매매 기록·복기, 목표 현금 만들기, 입출금·배당 기록 |
 | 관리부 (`mgmt`) | 월 지출 관리 |
 
 예전 `health`(보건실) 탭은 총무부로 흡수됐고 `switchDept`가 `health`를 `general`로 돌린다. 예전 근무 일정 카드는 안약 달력에 통합돼 없어졌다.
@@ -78,6 +80,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `realizedHist` | 일별 실현손익 보존본(KIS가 3개월 지난 행의 세금을 0으로 주기 때문) |
 | `lossGuard` | 손실 차단 표시 설정 `{day, week, month, unit("won"\|"pct"), streak(일), costIncl, long:{코드:이름}}`. 한도는 처음에 비어 있음(끔). `long`은 보유종목 표 "장기" 체크 |
 | `realizedByCode` | 손실 차단 계산용 종목별 실현손익 `{at(조회 시각), from, rows:[{date,code,name,realized,fee,tax,sell}]}`. 조회할 때마다 통째로 바뀜 |
+| `jrCache` | 매매 기록 서버 값의 마지막 사본 `{fills, pos, month, at}`. 보기·백업용이고 복원해도 서버에 올리지 않는다(서버가 원본) |
 | `cashFlows` | 입출금·배당 기록 |
 | `equitySnap` | 자산 추이 오늘 스냅샷 |
 | `btRace` | 과거 검증 "손절·목표 먼저 닿은 쪽" 설정 `{on, stop(%), rr(목표 = 손절 폭 ×), fee(%), tax(%)}` |
@@ -96,11 +99,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `dash_op_YYYYMMDD` | opBrief 날짜별 판정 캐시 `{date, flatPct, items:{코드: 판정}}`(40일 만료). 전 종목 성공한 날만 저장 |
 | `kis_token_*` | KIS 접근 토큰 캐시(`kis.js` `kvSet`, 만료 있음) |
 | `dash_jr_fills` | 매매 기록 자동 체결 줄 `{data:[{id, acct, date, code, name, side, qty, amt, avg, importedAt, by}], updatedAt}`(만료 없음). id = `계좌이름\|날짜\|종목코드\|buy·sell` |
-| `dash_jr_pos` | 매매 건의 손으로 적는 칸 `{data:[{id, acct?, code?, name?, status?, horizon, thesis, stop, target, rule, mistakes, lesson, opinionIds, rev, updatedAt, by, deletedAt?}]}`(만료 없음). 삭제는 툼스톤 |
+| `dash_jr_pos` | 매매 건의 손으로 적는 칸 `{data:[{id, acct?, code?, name?, status?, horizon, thesis, stop, target, rule, mistakes, lesson, opinionIds, excursion?, rev, updatedAt, by, deletedAt?}]}`(만료 없음). 삭제는 툼스톤 |
 | `dash_jr_month` | 월별 복기 메모 `{data:{"YYYY-MM":{nextFix, rev, updatedAt, by}}}`(만료 없음) |
 | `dash_fm_YYYYMM` | 그 달 투자 의견 `{data:[의견…]}`(만료 없음). 달은 의견 id 앞 날짜로 정한다 |
 
-매매 기록·투자 의견 KV는 백업에 들어가지 않는다. 다시 받을 수 없는 원본이므로 2단계 화면에 "내보내기(JSON)"를 둘 예정(설계안 5절).
+매매 기록·투자 의견 KV는 백업에 들어가지 않는다(localStorage `jrCache` 사본만 들어감). 다시 받을 수 없는 원본이라 매매 기록 카드에 "내보내기(JSON)" 버튼이 있다(월 1회 권장).
 
 날짜가 바뀌는 것은 `/* ===== 날짜 바뀜 감지 ===== */`의 `applyNewDay()`가 1분 간격 + 탭 복귀 시 처리한다. 날짜에 따라 달라지는 화면을 추가하면 여기서도 다시 그려야 한다.
 
@@ -201,9 +204,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `module.exports.config={maxDuration:60}` — CommonJS에서 Vercel이 읽는지는 검증 필요(fluid compute면 기본 300초)
 - **읽기 전용 토큰** `DASH_READ_TOKEN`(`lib/dash-auth.js`): `READ_ACTIONS`(opBrief·balance·trades·realized)만 허용, 나머지 동작과 `/api/sync`는 403. 허용 목록이라 새 action은 기본 거부. 단위 테스트 `tests/dash-auth.test.js`
 
-### 매매 기록·투자 의견 서버 (`api/journal.js`, 1단계 — 화면 카드 없음)
+### 매매 기록·투자 의견 서버 (`api/journal.js`, 1단계)
 
-설계안 `bot/reports/20261203-dashboard-journal-design.md`. 원본은 서버 KV(투자팀은 브라우저가 없어 localStorage에 닿지 못함). 화면 카드(2·3단계)와 투자팀 파일 옮기기는 아직 없다.
+설계안 `bot/reports/20261203-dashboard-journal-design.md`. 원본은 서버 KV(투자팀은 브라우저가 없어 localStorage에 닿지 못함). 매매 기록 카드는 2단계(`### 매매 기록·복기 카드`), 투자 의견 카드는 3단계(아직 없음).
 
 - `GET ?kind=fills|pos|month` → `{data, updatedAt}`, `GET ?kind=opinion[&ym=YYYYMM]` → 그 달 의견(기본 이번 달 KST)
 - `POST ?kind=fills {fills:[{acct,date,code,name,side,qty,amt}]}` — 같은 날·계좌·종목·매수/매도는 한 줄로 합치고(평균가 = 금액 합 ÷ 수량 합) 같은 id를 덮어쓴다. 계좌는 이름표만(6자리 넘는 숫자열은 거부)
@@ -215,6 +218,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 작성자 `by`는 토큰 단계로 서버가 붙인다(전체 = 주인, journal = 투자팀)
 - 같은 KV 값을 두 쪽이 동시에 쓰면 읽고-고쳐-쓰기 사이에 한쪽이 사라질 수 있다(Upstash REST라 트랜잭션 없음). rev 검사는 같은 항목만 막는다
 - **매매 기록 토큰** `DASH_JOURNAL_TOKEN`: `JOURNAL_ACTIONS`(읽기 4가지 + `daily`)와 `/api/journal` 읽기·쓰기만. `/api/sync`와 나머지 kis 동작은 403. 읽기 전용 토큰은 journal도 403. 전체·읽기 토큰과 같은 값이면 journal 단계는 꺼진다. sync·journal 범위는 `SCOPE` 객체로 넘겨 `?action=journal` 같은 이름 흉내가 통하지 않는다. 단위 테스트 `tests/journal-core.test.js`, 토큰 표는 `tests/dash-auth.test.js`
+
+### 매매 기록·복기 카드 (`/* ===== 매매 기록·복기 ===== */` + `journal-calc.js`, 2단계)
+
+재무부 "내 계좌 현황" 바로 아래 카드. 원본은 서버(`/api/journal`), 계산은 `journal-calc.js`(단위 테스트 `tests/journal-calc.test.js`). 표시만 하고 주문과 연결 없음.
+
+- **체결에서 가져오기**(`jrImport`) — 내 계좌 현황에서 불러온 `lastTrades`를 같은 날·계좌·종목·매수/매도로 먼저 합쳐(500줄씩 나눠 보낼 때 같은 id가 갈리면 뒤가 앞을 덮어씀) `POST kind=fills`. 추가 KIS 호출 없음. 처음 한 번은 내 계좌 현황 기간을 첫 매수일부터로 넓혀 불러와야 건이 바르게 묶인다
+- **매매 건 묶기**(`jrGroup`) — 계좌+종목마다 날짜 순(같은 날은 매수 먼저)으로 수량을 더하고 빼서 0→0이면 끝난 건, 남으면 보유 중. 일부만 판 것은 그 건 안의 "부분 청산" 줄. 건 id = `계좌|코드|첫 매수일`
+  - 조회 범위 앞부터 들고 있던 몫은 잔고 수량에 맞춰 "시작 기록 없음"(id `계좌|코드|~첫 체결일`, 체결이 없으면 `~`), 평균가를 몰라 손익은 계산하지 않는다
+  - 잔고를 받았는데 체결로 센 남은 수량과 다르면 "수량 안 맞음" + 흐리게. 잔고를 안 받았으면 검사하지 않는다
+  - 손익은 실현손익 공식 그대로(`acctFee`, 거래세 0.2%·ETF 면제). 보유 중 건의 평가손익은 잔고 값
+- **기록 붙이기**(`jrMatch`) — 같은 id, 아니면 시작 모름 건 ← 같은 계좌·종목의 그 이전 날짜 기록, `~날짜` 기록 ← 그 날을 품은 건. 붙을 곳 없는 기록은 "연결 안 된 기록"에 지우지 않고 보인다(잔고 받기 전에는 체결 없는 보유 종목 기록이 여기 잠깐 보임)
+- **적기** — 기간·가설·손절가/목표가(비우면 null = 정하지 않음)·규칙 지킴·실수 종류(`JR_MISTAKES` 고정 7개 + 쉼표로 그 밖)·교훈. "저장"을 눌러야 `POST kind=pos`. 409(투자팀이 먼저 고침)면 서버 내용을 보여주고 입력칸은 그대로 두며, 한 번 더 저장하면 그 rev로 덮는다(조용히 덮지 않음). 월별 메모도 같은 방식
+- **기간 "장기"** 는 손실 차단 "장기" 체크(`lossGuard.long`)와 같은 뜻. 한쪽만 있으면 "손실 차단 '장기' 체크 안 됨" 표시만 하고 고치지 않는다(설정은 한 곳)
+- **보유 중 최대 손실/이익**(`jrCalcExc`) — 버튼을 누르면 일봉(`action=daily`)을 첫 매수일~청산일(보유 중이면 오늘) 받아 최저 저가·최고 고가를 평균 매수가와 비교. 끝난 건은 기록 `excursion`에 저장해 다시 안 받고, 보유 중 건은 날마다 바뀌어 메모리에만. 일봉은 수정주가라 액면분할 전 매수가와 어긋날 수 있다
+- **월별 복기**(`jrMonthly`) — 그 달에 판(부분 청산 포함) 건마다 1건, 이익·손해는 그 달 매도 손익 합의 부호, 손익 모르는 건은 합계에서 뺀다. 가장 많은 실수는 그 건들 기록의 실수 종류. 손으로 적는 칸은 "다음 달 고칠 것"뿐
+- 페이지를 열 때 한 번 조용히 받는다(`jrLoad(true)`, 스크립트 맨 끝). 잔고·체결을 다시 받으면(`loadTrades`·`refreshToday`)·날이 바뀌면·복원하면 다시 그린다
+- **투자팀 파일 옮기기** — `node scripts/journal-migrate.js <파일> [--apply]`(환경변수 `DASH_URL`·`DASH_JOURNAL_TOKEN`). 기본은 미리보기. 서버에 이미 있는 기록은 덮어쓰지 않아 다시 실행해도 안전, 지우는 요청 없음. 예외: 1단계 시험 메모(2026-12 "시험", `TEST_MEMO`)만 파일 값(없으면 빈 값)으로 고쳐 쓴다. 바꾸기 규칙은 `lib/journal-migrate.js` 맨 위, 테스트는 `tests/journal-migrate.test.js`(가짜 표)
 
 ### 시초가 판정 백테스트 (`/* ===== 시초가 판정 백테스트 (과거 검증) ===== */`)
 
@@ -306,6 +326,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 같은 개념이 여러 곳에 다른 방식으로 구현되어 있으므로 한쪽만 고치지 말 것:
 
 - **실현손익 공식** — 매도 실수령 − 매수 원가(매수 수수료 포함) = `(price*(1-fee-tax) - avg*(1+fee))*qty`. `holdGainHtml`·`mergedGainHtml`(예상이익), `coPnl`(목표 현금), `calcSwitch`(손절 후 재매수 확정 손익)가 같은 기준이다
+  - 매매 기록의 매매 건 손익(`jrSellPnl`, `journal-calc.js`)도 같은 공식이다. 평균가는 이동평균(매수 때만 바뀜)
 - **본전가·목표가 공식** — `avg*(1+fee)/(1-fee-tax)` 형태가 `calcSwitch()`(손절 후 재매수), `renderHoldings()`(보유종목), `htTargetPrice()`·`holdGainHtml()`(목표 입력·예상이익), `addBuyHtml()`(추가 매수)에 각각 있다
 - **월 총지출 공식** — 카드 반영액(체크분, `cardSums`) + 카드 외 정기지출 + 카드외 비정기. `renderExpAll()`(화면 합계)과 `monthTotals()`(추이 그래프)에 따로 있다. 카드 부분은 둘 다 `cardSums()`를 공유한다
 - **수수료·세금 추정(`tradeCost`)** — 체결금액에는 비용이 빠져 있어 원금 역산에 더한다. 손익 요약(`renderPnl`, `renderTrades` 집계)과 자산 추이(`loadEquity`의 원금·과거 현금)가 같은 함수를 쓴다. 수수료율은 `acctFee`, 거래세 0.2%(ETF 면제)

@@ -16,6 +16,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script src="op-judge.js"></script>
 <script src="loss-guard.js"></script>
+<script src="journal-calc.js"></script>
 <style>
   :root{
     --bg:#0f1420; --card:#1a2130; --card2:#232c3d;
@@ -158,6 +159,27 @@
   .lg-band.hit{border-color:var(--danger);background:rgba(255,92,114,.14)}
   .lg-band.stale,.lg-chip.stale{opacity:.55;filter:grayscale(1)}
   .lg-band .lg-head{font-weight:700}
+  /* 매매 기록·복기 — 주인 시력 때문에 글자를 한 단계 크게 */
+  .jr{font-size:15px}
+  .jr .hint{font-size:13px}
+  .jr-sum{cursor:pointer;color:var(--muted);font-size:14px;font-weight:600}
+  .jr-row{border-top:1px solid var(--border);padding:10px 2px}
+  .jr-line{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+  .jr-line b{font-size:16px}
+  .jr-tag{font-size:12px;border:1px solid var(--border);border-radius:6px;padding:1px 6px;color:var(--muted)}
+  .jr-tag.warn{border-color:#f5a623;color:#f5a623}
+  .jr-tag.mk{border-color:var(--danger);color:var(--danger)}
+  .jr-dim{opacity:.5}
+  .jr-det{margin:8px 0 0 4px;line-height:1.7;color:var(--muted)}
+  .jr-det b{color:var(--text);font-size:15px}
+  .jr-form{display:grid;grid-template-columns:110px 1fr;gap:8px 10px;align-items:start;margin-top:10px;max-width:760px}
+  .jr-form textarea{width:100%;min-height:60px;font-size:15px}
+  .jr-form>*{min-width:0}
+  .jr-form label.mk{display:inline-flex;gap:4px;align-items:center;margin:0 10px 4px 0;font-size:14px}
+  @media(max-width:600px){.jr-form{grid-template-columns:1fr;gap:4px}.jr-form input:not([type=checkbox]){max-width:100%}}
+  .jr-mon{width:100%;border-collapse:collapse;font-size:14px}
+  .jr-mon td:first-child{white-space:nowrap}
+  .jr-mon td,.jr-mon th{padding:8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
   .lg-band.near .lg-head{color:#f5a623} .lg-band.hit .lg-head{color:var(--danger)}
   .lg-band .lg-it{white-space:nowrap;margin-right:10px}
   .lg-it.near{color:#f5a623} .lg-it.hit{color:var(--danger);font-weight:700}
@@ -639,6 +661,35 @@
       </details>
     </div>
 
+    <!-- 매매 기록·복기 (원본은 서버 /api/journal) -->
+    <div class="card full jr" data-dept="fin">
+      <h2><span class="dot" style="background:#f5a623"></span>매매 기록·복기</h2>
+      <div class="row" style="margin-bottom:8px;align-items:center">
+        <button onclick="jrImport()" title="위 '내 계좌 현황'에서 불러온 체결 내역을 서버 매매 기록에 올립니다. 같은 날·계좌·종목·매수/매도는 한 줄로 덮어써서 여러 번 눌러도 중복되지 않습니다.">체결에서 가져오기</button>
+        <button class="ghost" onclick="jrLoad()">↻ 서버에서 다시 받기</button>
+        <button class="ghost" onclick="jrExport()" title="서버 매매 기록은 백업 파일에 들어가지 않습니다. 한 달에 한 번 내려받아 두세요.">내보내기(JSON)</button>
+        <span class="hint" id="jrMsg" style="margin:0"></span>
+      </div>
+      <div class="hint" id="jrInfo" style="margin-bottom:10px"></div>
+      <details open>
+        <summary class="jr-sum">보유 중 <span id="jrOpenN"></span></summary>
+        <div id="jrOpen"></div>
+      </details>
+      <details style="margin-top:10px">
+        <summary class="jr-sum">매매 기록(끝난 건) <span id="jrClosedN"></span></summary>
+        <div id="jrClosed"></div>
+      </details>
+      <details style="margin-top:10px">
+        <summary class="jr-sum">월별 복기</summary>
+        <div id="jrMonth"></div>
+      </details>
+      <details id="jrOrphanBox" style="margin-top:10px;display:none">
+        <summary class="jr-sum">연결 안 된 기록 <span id="jrOrphanN"></span></summary>
+        <div class="hint">손으로 적은 기록인데 체결로 묶은 건과 이어지지 않은 것입니다. 계좌 이름이 다르거나 체결을 아직 안 가져왔으면 여기 남습니다. 지우지 않습니다.</div>
+        <div id="jrOrphan"></div>
+      </details>
+    </div>
+
     <!-- 목표 현금 만들기 -->
     <div class="card full" data-dept="fin">
       <h2><span class="dot" style="background:#c77dff"></span>목표 현금 만들기</h2>
@@ -812,6 +863,8 @@ function reloadAll(){
   renderFoods();renderPickup();renderEyeTimerCfg();renderWatch();renderCondSel();
   // 보유종목은 잔고를 다시 받아야 하므로, 이미 받아둔 값이 있을 때만 다시 그린다
   if(typeof lastHoldings!=="undefined"&&lastHoldings.length)showHoldings(lastHoldings);
+  // 매매 기록은 서버가 원본이라 복원한 사본은 보여주기만 하고 서버에 올리지 않는다
+  jrData={fills:[],pos:[],month:{},at:null,...JSON.parse(localStorage.getItem("jrCache")||"{}")}; jrEdit=null; jrMonthEdit=null; jrRender();
 }
 function restoreData(input){
   const f=input.files[0]; if(!f)return;
@@ -2970,7 +3023,7 @@ async function refreshToday(){
     const r=await kisFetch("?action=trades&from="+today+"&to="+today).catch(()=>null);
     if(b&&!b.error){ lastBal=b; lastHoldings=b.holdings||lastHoldings; showHoldings(lastHoldings); }
     if(r&&!r.error){ const todays=r.trades||[]; lastTrades=lastTrades.filter(t=>String(pickTr(t,TR_F.date))!==today).concat(todays); }
-    renderTrades(lastTrades);
+    renderTrades(lastTrades); jrRender();
     await new Promise(s=>setTimeout(s,700));
     await fetchRealizedRange(today,today);
     renderRealizedRange(($("trFrom").value||"").replace(/-/g,""),($("trTo").value||"").replace(/-/g,""));
@@ -3146,6 +3199,7 @@ async function loadTrades(ev){
       $("hMsg").textContent="갱신: "+new Date().toLocaleTimeString("ko-KR")+" · 거래내역과 함께 조회";
     }
     renderTrades(lastTrades);
+    jrRender(); // 매매 기록의 보유 수량 맞춤은 잔고를 쓴다
     const errs=[].concat(r.errors||[],(b&&b.errors)||[],(b&&b.error)?["잔고: "+b.error]:[]);
     msg.textContent="갱신: "+new Date().toLocaleTimeString("ko-KR")+(errs.length?(" · 계좌 오류: "+errs.join(" / ")):"");
     await loadEquity(); // 추이는 같은 데이터로 만드니 버튼 없이 이어서 그린다
@@ -4692,6 +4746,264 @@ async function loadCondCands(){
   }catch(e){$("ccStat").textContent="불러오기 실패: "+e.message;}
 }
 
+/* ===== 매매 기록·복기 =====
+   원본은 서버(/api/journal, Upstash KV — 투자팀도 같이 읽고 씀). localStorage jrCache는 마지막으로 받은 사본이라
+   백업 파일에 들어가고 서버가 안 될 때도 보이지만, 복원해도 서버에 올리지 않는다(서버가 원본).
+   계산(매매 건 묶기·기록 붙이기·월별 집계·최대 손실/이익)은 journal-calc.js. 손익 공식은 보유종목 표와 같다(acctFee·거래세 0.2%, ETF 면제).
+   손으로 적는 칸은 "저장"을 눌러야 서버에 간다. 투자팀이 먼저 고쳤으면(rev 다름) 덮어쓰지 않고 서버 내용을 보여준다.
+   표시만 한다. 주문과는 아무 연결이 없다 */
+let jrData={fills:[],pos:[],month:{},at:null,...JSON.parse(localStorage.getItem("jrCache")||"{}")};
+let jrEdit=null, jrMonthEdit=null, jrBusy=false, jrLast={ps:[],map:{}};
+const jrConflict={}; // 건 id(또는 "m:YYYY-MM") → 409로 받은 서버 최신. 다음 저장은 이 rev로
+const jrExcMem={};   // 보유 중 건의 최대 손실/이익. 날마다 바뀌어 서버에 저장하지 않는다
+function jrSaveCache(){localStorage.setItem("jrCache",JSON.stringify(jrData));autoSaveFile();}
+function jrSetMsg(t){$("jrMsg").textContent=t;}
+async function jrApi(kind,method,body){
+  const r=await fetch("/api/journal?kind="+kind,{method,
+    headers:{...(dashToken?{"x-dash-token":dashToken}:{}),...(body?{"Content-Type":"application/json"}:{})},
+    ...(body?{body:JSON.stringify(body)}:{})});
+  const j=await r.json().catch(()=>({error:"응답을 읽지 못했습니다."}));
+  return {status:r.status,j};
+}
+const jrErr=r=>(r.j.error||("HTTP "+r.status))+(r.j.errors?" — "+r.j.errors.slice(0,3).join(", "):"");
+function jrPutLocal(item){
+  const i=jrData.pos.findIndex(x=>x.id===item.id);
+  if(i>=0)jrData.pos[i]=item;else jrData.pos.push(item);
+}
+async function jrLoad(quiet){
+  if(jrBusy)return;
+  jrBusy=true; if(!quiet)jrSetMsg("서버에서 받는 중…");
+  try{
+    const out={};
+    for(const k of ["fills","pos","month"]){
+      const r=await jrApi(k,"GET");
+      if(r.status!==200)throw new Error(jrErr(r));
+      out[k]=r.j.data;
+    }
+    jrData={...jrData,fills:out.fills||[],pos:out.pos||[],month:out.month||{},at:new Date().toISOString()};
+    jrSaveCache();
+    jrSetMsg(quiet?"":"받음: "+new Date().toLocaleTimeString("ko-KR"));
+  }catch(e){jrSetMsg("서버에서 받지 못했습니다("+e.message+"). 마지막으로 받은 내용을 보여줍니다.");}
+  finally{jrBusy=false;jrRender();}
+}
+// 내 계좌 현황에서 불러온 체결(lastTrades) → 자동 체결 줄. 추가 KIS 호출 없음
+function jrFillsFromTrades(){
+  const by=new Map();
+  lastTrades.forEach(o=>{
+    const qty=parseFloat(pickTr(o,TR_F.qty))||0; if(!qty)return;
+    const price=parseFloat(pickTr(o,TR_F.price))||0, raw=parseFloat(pickTr(o,TR_F.amt));
+    const cd=pickTr(o,TR_F.sideCode), nm=pickTr(o,TR_F.sideName);
+    const side=nm?String(nm):(cd==="01"?"매도":cd==="02"?"매수":"");
+    const amt=raw>0?raw:qty*price;
+    const f={acct:String(o.account||""),date:String(pickTr(o,TR_F.date)||""),code:String(pickTr(o,TR_F.code)||""),
+      name:String(pickTr(o,TR_F.name)||""),side:side.includes("매도")?"sell":"buy",qty,amt};
+    if(!side||!(amt>0)||!f.acct||!/^\d{8}$/.test(f.date)||!/^[0-9A-Z]{6}$/.test(f.code)||!Number.isInteger(qty))return;
+    // 같은 id는 여기서 먼저 합친다. 나눠 올릴 때 같은 id가 두 묶음에 갈리면 뒤 묶음이 앞을 덮어쓴다
+    const id=[f.acct,f.date,f.code,f.side].join("|"), cur=by.get(id);
+    if(cur){cur.qty+=f.qty;cur.amt+=f.amt;}else by.set(id,f);
+  });
+  return [...by.values()];
+}
+async function jrImport(){
+  if(jrBusy)return;
+  const fills=jrFillsFromTrades();
+  if(!fills.length){jrSetMsg("먼저 위 '내 계좌 현황'에서 기간을 정하고 불러오기를 누르세요(처음 한 번은 첫 매수일부터).");return;}
+  jrBusy=true; jrSetMsg(`체결 ${fills.length}줄 올리는 중…`);
+  try{
+    for(let i=0;i<fills.length;i+=500){
+      const r=await jrApi("fills","POST",{fills:fills.slice(i,i+500)});
+      if(r.status!==200)throw new Error(jrErr(r));
+    }
+  }catch(e){jrBusy=false;jrSetMsg("올리지 못했습니다: "+e.message);return;}
+  jrBusy=false;
+  await jrLoad(true);
+  jrSetMsg(`체결 ${fills.length}줄 가져옴 (${new Date().toLocaleTimeString("ko-KR")})`);
+}
+function jrExport(){
+  const blob=new Blob([JSON.stringify({exportedAt:new Date().toISOString(),fills:jrData.fills,pos:jrData.pos,month:jrData.month},null,1)],{type:"application/json"});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob); a.download="매매기록-"+lgYmd(new Date())+".json"; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const jrWon=v=>Math.round(v).toLocaleString("ko-KR");
+const jrSigned=(v,unit)=>!Number.isFinite(v)?"-":`<span style="color:${v>=0?"var(--accent2)":"var(--danger)"}">${v>=0?"+":""}${unit==="%"?v.toFixed(2)+"%":jrWon(v)+"원"}</span>`;
+const jrDate=s=>s?s.slice(0,4)+"-"+s.slice(4,6)+"-"+s.slice(6,8):"?";
+// 기간 "장기"는 손실 차단 표시의 "장기" 체크(lossGuard.long)와 같은 뜻. 다르면 알려만 준다(설정은 한 곳)
+function jrHorizonHtml(p,note){
+  const h=note&&note.horizon, lg=!!(lgCfg.long||{})[p.code];
+  if(h==="장기"&&!lg)return `<span class="jr-tag warn" title="보유 종목 표의 '장기'를 체크하면 손실 차단 계산에서 빠집니다">장기 · 손실 차단 '장기' 체크 안 됨</span>`;
+  if(h)return `<span class="jr-tag">${esc(h)}</span>`;
+  return lg?`<span class="jr-tag">장기(손실 차단 체크)</span>`:"";
+}
+function jrRowHtml(p,note,h){
+  const dim=p.qtyMismatch||p.startUnknown?" jr-dim":"";
+  let res="";
+  if(p.status==="closed")res=p.realized==null?`<span class="hint" style="margin:0">손익 계산 안 함</span>`:`<span class="${dim}">${jrSigned(p.realized)} (${jrSigned(p.realizedPct,"%")})</span>`;
+  else{
+    res=`<span class="hint" style="margin:0">${p.openQty}주</span> `;
+    if(h)res+=`<span class="${p.qtyMismatch?"jr-dim":""}">평가 ${jrSigned(h.pnl)} (${jrSigned(h.pnlRate,"%")})</span>`;
+    if(p.partial)res+=` <span class="hint" style="margin:0">부분 청산 ${p.realized==null?"손익 모름":jrSigned(p.realized)}</span>`;
+  }
+  const tags=[];
+  if(p.startUnknown)tags.push(`<span class="jr-tag warn" title="조회 범위 앞부터 들고 있던 몫이 있어 평균 매수가를 모릅니다. 내 계좌 현황 기간을 첫 매수일부터로 넓혀 다시 가져오세요.">시작 기록 없음</span>`);
+  if(p.qtyMismatch)tags.push(`<span class="jr-tag warn" title="체결로 센 수량(${p.openQty}주)과 잔고(${p.balQty==null?"없음":p.balQty+"주"})가 다릅니다. 액면분할·계좌 이체·조회 범위를 확인하세요.">수량 안 맞음</span>`);
+  ((note&&note.mistakes)||[]).forEach(m=>tags.push(`<span class="jr-tag mk">${esc(m)}</span>`));
+  const hz=jrHorizonHtml(p,note);
+  const who=note?`<span class="hint" style="margin:0">${esc(String(note.by||""))} 적음</span>`:"";
+  const days=p.holdDays!=null?`${p.holdDays}일`:"";
+  const head=`<div class="jr-line"><b>${esc(p.name||p.code)}</b><span class="acct">${esc(p.acct)}</span>
+    <span class="hint" style="margin:0">${p.firstDate?jrDate(p.firstDate):"시작 모름"}${p.exitDate?" → "+jrDate(p.exitDate):""}${days?" · "+days:""}</span>
+    ${res} ${hz} ${tags.join(" ")} ${who}
+    <button class="ghost" style="margin-left:auto" onclick="jrStartEdit(${escAttr(JSON.stringify(p.id))})">적기</button></div>`;
+  return `<div class="jr-row">${head}${jrEdit===p.id?jrFormHtml(p,note):""}<details><summary class="hint" style="cursor:pointer">자세히</summary>${jrDetailHtml(p,note,h)}</details></div>`;
+}
+function jrDetailHtml(p,note,h){
+  const L=[];
+  if(p.startUnknown)L.push(`시작 기록 없이 ${p.startQty}주를 들고 시작(조회 범위 앞)`);
+  p.buys.forEach(b=>L.push(`매수 ${jrDate(b.date)} · ${b.qty}주 · 평균 ${jrWon(b.amt/b.qty)}원`));
+  p.sells.forEach(s=>L.push(`${p.status==="open"||s!==p.sells[p.sells.length-1]?"부분 청산":"청산"} ${jrDate(s.date)} · ${s.qty}주 · 평균 ${jrWon(s.price)}원 · 비용 뺀 손익 ${s.pnl==null?"모름":jrSigned(s.pnl)}`));
+  if(p.avgBuy)L.push(`평균 매수가 ${jrWon(p.avgBuy)}원 (수수료 ${(p.fee*100).toFixed(4)}% · 거래세 ${(p.tax*100).toFixed(2)}%)`);
+  if(p.status==="open")L.push(`남은 수량 ${p.openQty}주${p.balQty!=null?" · 잔고 "+p.balQty+"주":lastBal?" · 잔고에 없음":" · 잔고 불러오기 전"}${h?` · 현재가 ${jrWon(h.price)}원`:""}`);
+  const ex=(note&&note.excursion)||jrExcMem[p.id], pc=jrExcPct(ex);
+  if(pc)L.push(`보유 중 최대 손실 ${jrSigned(pc.loss,"%")}(${jrDate(ex.lowAt)} 저가 ${jrWon(ex.low)}원) · 최대 이익 ${jrSigned(pc.gain,"%")}(${jrDate(ex.highAt)} 고가 ${jrWon(ex.high)}원) · 기준 ${jrWon(ex.basis)}원, ${jrDate(ex.from)}~${jrDate(ex.to)} 일봉`);
+  if(p.firstDate)L.push(`<button class="ghost" onclick="jrCalcExc(${escAttr(JSON.stringify(p.id))})">${pc?"최대 손실/이익 다시 계산":"최대 손실/이익 계산"}</button> <span style="font-size:12px">일봉 고가·저가로 계산(첫날 저가는 산 시각 전일 수 있음)${p.status==="closed"?", 계산하면 기록에 저장":", 보유 중이라 저장하지 않음"}</span>`);
+  if(note){
+    const v=(k,t)=>{if(t!==""&&t!=null)L.push(`<b>${k}</b> ${esc(String(t)).replace(/\n/g,"<br>")}`);};
+    v("가설",note.thesis);
+    v("손절가",note.stop===null?"정하지 않음":note.stop!=null?jrWon(note.stop)+"원":"");
+    v("목표가",note.target===null?"정하지 않음":note.target!=null?jrWon(note.target)+"원":"");
+    v("규칙 지킴",note.rule);
+    v("교훈",note.lesson);
+    L.push(`<span style="font-size:12px">${esc(String(note.by||""))} · ${note.updatedAt?new Date(note.updatedAt).toLocaleString("ko-KR"):""} · rev ${note.rev||0}</span>`);
+  }
+  return `<div class="jr-det">${L.join("<br>")}</div>`;
+}
+function jrFormHtml(p,note){
+  const n=note||{}, cf=jrConflict[p.id];
+  const opt=(arr,cur)=>arr.map(v=>`<option value="${escAttr(v)}"${v===(cur||"")?" selected":""}>${v||"(비움)"}</option>`).join("");
+  const extra=(n.mistakes||[]).filter(m=>!JR_MISTAKES.includes(m)).join(", ");
+  const mk=JR_MISTAKES.map(m=>`<label class="mk"><input type="checkbox" name="jrE_mk" value="${escAttr(m)}"${(n.mistakes||[]).includes(m)?" checked":""}>${esc(m)}</label>`).join("");
+  const num=v=>v>0?v:"";
+  return `<div class="jr-form">
+    <span>기간</span><select id="jrE_h" style="width:140px">${opt(["","단기","중기","장기"],n.horizon)}</select>
+    <span>가설(왜 샀나)</span><textarea id="jrE_th">${esc(String(n.thesis||""))}</textarea>
+    <span>손절가 / 목표가</span><div><input type="number" id="jrE_st" placeholder="비우면 정하지 않음" style="width:160px" value="${num(n.stop)}"> / <input type="number" id="jrE_tg" placeholder="비우면 정하지 않음" style="width:160px" value="${num(n.target)}"></div>
+    <span>규칙 지킴?</span><select id="jrE_r" style="width:140px">${opt(["","예","아니오","일부"],n.rule)}</select>
+    <span>실수 종류</span><div>${mk}<br><input id="jrE_mx" placeholder="그 밖(쉼표로 여러 개)" style="width:280px" value="${escAttr(extra)}"></div>
+    <span>한 줄 교훈</span><textarea id="jrE_ls">${esc(String(n.lesson||""))}</textarea>
+    <span></span><div><button onclick="jrSavePos()">저장</button> <button class="ghost" onclick="jrStartEdit(null)">취소</button>
+      <div class="hint" id="jrE_msg" style="${cf?"color:#f5a623":""}">${cf?jrConflictHtml(cf):""}</div></div>
+  </div>`;
+}
+function jrConflictHtml(cur){
+  return `${esc(String(cur.by||"다른 쪽"))}이(가) 먼저 고쳤습니다(rev ${cur.rev}). 서버 내용 — 가설: ${esc(String(cur.thesis||"-"))} · 교훈: ${esc(String(cur.lesson||"-"))}. 지금 적은 내용으로 덮으려면 저장을 한 번 더 누르세요.`;
+}
+function jrStartEdit(id){jrEdit=id;jrRender();}
+async function jrSavePos(){
+  const p=jrLast.ps.find(x=>x.id===jrEdit); if(!p)return;
+  const note=jrLast.map[p.id], cf=jrConflict[p.id];
+  const numOrNull=v=>{const x=parseFloat(String(v).replace(/,/g,""));return x>0?x:null;};
+  const mk=[...document.querySelectorAll("input[name=jrE_mk]:checked")].map(x=>x.value)
+    .concat($("jrE_mx").value.split(",").map(s=>s.trim()).filter(Boolean));
+  const item={id:note?note.id:p.id,acct:p.acct,code:p.code,name:String(p.name||"").slice(0,50),status:p.status,
+    horizon:$("jrE_h").value,thesis:$("jrE_th").value,stop:numOrNull($("jrE_st").value),target:numOrNull($("jrE_tg").value),
+    rule:$("jrE_r").value,mistakes:[...new Set(mk)],lesson:$("jrE_ls").value};
+  const rev=cf?cf.rev:(note?note.rev:0);
+  const msg=$("jrE_msg"); msg.style.color=""; msg.textContent="저장 중…";
+  try{
+    const r=await jrApi("pos","POST",{item,rev});
+    if(r.status===409){
+      jrConflict[p.id]=r.j.current;
+      // 서버 최신을 사본에도 넣되 입력칸은 다시 그리지 않는다(적던 글이 사라지지 않게)
+      if(r.j.current){jrPutLocal(r.j.current);jrSaveCache();}
+      msg.style.color="#f5a623"; msg.innerHTML=jrConflictHtml(r.j.current||{}); return;
+    }
+    if(r.status!==200){msg.style.color="var(--danger)";msg.textContent="저장하지 못했습니다: "+jrErr(r);return;}
+    jrPutLocal(r.j.item); delete jrConflict[p.id]; jrEdit=null; jrSaveCache(); jrRender(); jrSetMsg("저장됨");
+  }catch(e){msg.style.color="var(--danger)";msg.textContent="저장하지 못했습니다(연결 실패). 적은 내용은 그대로 있습니다.";}
+}
+async function jrCalcExc(id){
+  const p=jrLast.ps.find(x=>x.id===id); if(!p||!p.firstDate)return;
+  const to=p.exitDate||lgYmd(new Date());
+  const h=lastBal&&(lastBal.holdings||[]).find(x=>x.account===p.acct&&x.code===p.code);
+  const basis=p.startUnknown?(h&&h.avg):p.avgBuy;
+  if(!(basis>0)){jrSetMsg("평균 매수가를 몰라 계산할 수 없습니다(시작 기록 없음).");return;}
+  jrSetMsg("일봉 받는 중…");
+  try{
+    const d=await kisFetch(`?action=daily&symbol=${p.code}&from=${p.firstDate}&to=${to}`);
+    if(d.error)throw new Error(d.error);
+    const e=jrExcursion(d.candles,p.firstDate,to,basis);
+    if(!e)throw new Error("그 기간 일봉이 없습니다");
+    if(p.status==="closed"){
+      const note=jrLast.map[p.id];
+      const r=await jrApi("pos","POST",{item:{id:note?note.id:p.id,acct:p.acct,code:p.code,name:String(p.name||"").slice(0,50),status:p.status,excursion:e},rev:note?note.rev:0});
+      if(r.status===409)throw new Error("다른 쪽이 먼저 고쳤습니다. '서버에서 다시 받기' 뒤 다시 누르세요");
+      if(r.status!==200)throw new Error(jrErr(r));
+      jrPutLocal(r.j.item); jrSaveCache();
+    }else jrExcMem[p.id]=e;
+    jrSetMsg(""); jrRender();
+  }catch(err){jrSetMsg("최대 손실/이익 계산 실패: "+err.message);}
+}
+function jrMonthHtml(ps,map){
+  const rows=jrMonthly(ps,map), have=new Set(rows.map(r=>r.ym));
+  Object.keys(jrData.month||{}).forEach(ym=>{if(!have.has(ym)&&jrData.month[ym].nextFix)rows.push({ym,n:0,win:0,lose:0,unknown:0,pnl:0,top:[]});});
+  rows.sort((a,b)=>b.ym.localeCompare(a.ym));
+  if(!rows.length)return `<div class="hint">판 기록이 생기면 달마다 자동으로 묶입니다.</div>`;
+  const body=rows.map(r=>{
+    const m=(jrData.month||{})[r.ym], cf=jrConflict["m:"+r.ym];
+    const fix=jrMonthEdit===r.ym
+      ?`<textarea id="jrM_fix" style="width:100%;min-height:50px;font-size:15px">${esc(String((m&&m.nextFix)||""))}</textarea>
+        <button onclick="jrSaveMonth('${r.ym}')">저장</button> <button class="ghost" onclick="jrMonthEdit=null;jrRender()">취소</button>
+        <div class="hint" id="jrM_msg" style="${cf?"color:#f5a623":""}">${cf?`${esc(String(cf.by||"다른 쪽"))}이(가) 먼저 고쳤습니다: "${esc(String(cf.nextFix||""))}". 덮으려면 저장을 한 번 더 누르세요.`:""}</div>`
+      :`${m&&m.nextFix?esc(m.nextFix).replace(/\n/g,"<br>"):`<span class="hint" style="margin:0">없음</span>`}
+        ${m?`<span class="hint" style="margin:0">(${esc(String(m.by||""))})</span>`:""} <button class="ghost" onclick="jrMonthEdit='${r.ym}';jrRender()">적기</button>`;
+    return `<tr><td><b>${r.ym}</b></td><td>${r.n}건${r.n?` (이익 ${r.win} / 손해 ${r.lose}${r.unknown?` / 손익 모름 ${r.unknown}`:""})`:""}</td>
+      <td>${r.n?jrSigned(r.pnl):""}</td><td>${r.top.map(esc).join(", ")||"-"}</td><td>${fix}</td></tr>`;
+  }).join("");
+  return `<table class="jr-mon"><thead><tr><th>달</th><th>판 건(부분 청산 포함)</th><th>비용 뺀 손익</th><th>가장 많은 실수</th><th>다음 달 고칠 것</th></tr></thead><tbody>${body}</tbody></table>
+    <div class="hint">그 달에 판 건마다 1건, 이익·손해는 그 달 매도 손익 합으로 셉니다. 시작 기록이 없어 손익을 모르는 건은 합계에서 뺍니다.</div>`;
+}
+async function jrSaveMonth(ym){
+  const m=(jrData.month||{})[ym], cf=jrConflict["m:"+ym];
+  const msg=$("jrM_msg"); msg.style.color=""; msg.textContent="저장 중…";
+  try{
+    const r=await jrApi("month","POST",{ym,nextFix:$("jrM_fix").value,rev:cf?cf.rev:(m?m.rev:0)});
+    if(r.status===409){
+      jrConflict["m:"+ym]=r.j.current||{rev:0};
+      msg.style.color="#f5a623"; msg.textContent=`${(r.j.current&&r.j.current.by)||"다른 쪽"}이(가) 먼저 고쳤습니다: "${(r.j.current&&r.j.current.nextFix)||""}". 덮으려면 저장을 한 번 더 누르세요.`; return;
+    }
+    if(r.status!==200){msg.style.color="var(--danger)";msg.textContent="저장하지 못했습니다: "+jrErr(r);return;}
+    jrData.month={...jrData.month,[ym]:r.j.item}; delete jrConflict["m:"+ym]; jrMonthEdit=null; jrSaveCache(); jrRender();
+  }catch(e){msg.style.color="var(--danger)";msg.textContent="저장하지 못했습니다(연결 실패). 적은 내용은 그대로 있습니다.";}
+}
+function jrRender(){
+  if(!$("jrOpen"))return;
+  const holds=lastBal&&lastBal.holdings?lastBal.holdings:null;
+  const bal=holds?Object.fromEntries(holds.map(h=>[h.account+"|"+h.code,h])):null;
+  const ps=jrGroup(jrData.fills,{bal,today:lgYmd(new Date()),cost:(a,n)=>({fee:acctFee(a),tax:isEtfName(n)?0:0.002})});
+  const {map,orphans}=jrMatch(ps,jrData.pos);
+  jrLast={ps,map};
+  const hOf=p=>bal&&bal[p.acct+"|"+p.code];
+  const open=ps.filter(p=>p.status==="open").sort((a,b)=>(a.name||"").localeCompare(b.name||"")||a.acct.localeCompare(b.acct));
+  const closed=ps.filter(p=>p.status==="closed").sort((a,b)=>b.exitDate.localeCompare(a.exitDate));
+  $("jrOpenN").textContent=`${open.length}건`; $("jrClosedN").textContent=`${closed.length}건`;
+  $("jrOpen").innerHTML=open.map(p=>jrRowHtml(p,map[p.id],hOf(p))).join("")||`<div class="hint">체결을 가져오거나 잔고를 불러오면 나옵니다.</div>`;
+  $("jrClosed").innerHTML=closed.map(p=>jrRowHtml(p,map[p.id],null)).join("")||`<div class="hint">0에서 사서 다 판 건이 여기 쌓입니다. 일부만 판 것은 보유 중 건의 "부분 청산"으로 보입니다.</div>`;
+  $("jrMonth").innerHTML=jrMonthHtml(ps,map);
+  $("jrOrphanBox").style.display=orphans.length?"":"none";
+  // 잔고를 받기 전에는 체결 없이 잔고에만 있는 종목의 건이 안 생겨 그 기록이 여기 잠깐 보인다
+  $("jrOrphanN").textContent=`${orphans.length}개${holds?"":" (잔고 불러오기 전)"}`;
+  $("jrOrphan").innerHTML=orphans.map(n=>`<div class="jr-row"><div class="jr-line"><b>${esc(String(n.name||n.code||""))}</b><span class="acct">${esc(String(n.acct||""))}</span>
+    <span class="hint" style="margin:0">${esc(n.id)} · ${esc(String(n.by||""))}</span></div>
+    <div class="jr-det">${n.thesis?"<b>가설</b> "+esc(n.thesis).replace(/\n/g,"<br>")+"<br>":""}${n.lesson?"<b>교훈</b> "+esc(n.lesson).replace(/\n/g,"<br>"):""}</div></div>`).join("");
+  const imp=jrData.fills.reduce((m,f)=>f.importedAt>m?f.importedAt:m,"");
+  $("jrInfo").textContent=`체결 줄 ${jrData.fills.length}개`
+    +(imp?` · 마지막 가져오기 ${new Date(imp).toLocaleString("ko-KR")}`:"")
+    +(jrData.at?` · 서버에서 받은 때 ${new Date(jrData.at).toLocaleString("ko-KR")}`:" · 아직 서버에서 받지 않음")
+    +(holds?"":" · 잔고를 불러오면 보유 수량과 맞춰 봅니다");
+}
+jrRender();
+
 /* ===== 날짜 바뀜 감지 =====
    탭을 켜둔 채 자정을 넘기면 "오늘"이 어제에 머문다. 화면을 켜둔 채로도 날이 바뀌게 한다.
    백그라운드 탭에서는 타이머가 느려지거나 멈추므로 탭이 다시 보일 때도 확인한다. */
@@ -4711,6 +5023,7 @@ function applyNewDay(prev){
   renderExpAll(); // 월 지출 목록의 오늘·지난 날짜 표시(expDayCls)
   renderScheds(); // 구글 일정 목록은 '오늘 이후'만 보여주므로 날이 바뀌면 다시 그린다
   renderLossGuard(); // 오늘·이번 주·이번 달 범위와 "오늘 조회 전" 표시가 날짜에 달렸다
+  jrRender(); // 보유 중 건의 보유 일수
   if(gcalOn())gcalRefresh();
 }
 function checkDayChange(){
@@ -4748,6 +5061,8 @@ fdSync(true);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)fdSync(true);});
 // 서버 판정 요약(opBrief)용 관심종목 사본: 서버에 없으면 올리고, 다르면 "서버 목록과 다름"만 표시
 watchCheckServer();
+// 매매 기록은 서버가 원본이라 열 때 한 번 조용히 받는다(투자팀이 적은 것 반영)
+jrLoad(true);
 
 // 홈 화면에 추가(PWA)용. file://과 비보안 출처에서는 등록되지 않으므로 조용히 넘어간다.
 if("serviceWorker" in navigator && location.protocol!=="file:"){
