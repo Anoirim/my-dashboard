@@ -8,6 +8,7 @@
 //   macro(stat,item | kind=list/items) 한국은행 ECOS · news(q) 구글 뉴스 RSS
 //   opBrief(flat) 관심종목 전 거래일·그 전 거래일 시초가 판정과 비교 문장(lib/op-brief.js)
 //   backtest(codes, months, signal, flat, race·stop·rr·fee·tax, budget) 시초가 판정 과거 검증(lib/bt-run.js, 이어 받기)
+//   backtest7(codes, months 6~36, budget) 7번(60일선 장기 하락) 일봉 과거 검증(lib/bt-ma60.js, 이어 받기)
 //   env 미리보기 배포인지 {preview} (토큰 없이 됨)
 // 주문 기능은 없다(조회 전용). 읽기 전용 토큰(DASH_READ_TOKEN)은 lib/dash-auth.js의 READ_ACTIONS만 쓸 수 있다
 
@@ -108,10 +109,12 @@ async function getPrice(symbol) {
 }
 
 // 일봉은 1회 응답이 약 100건(5개월)으로 잘려서, 긴 기간은 3개월씩 나눠 받아 합친다.
+// calls = KIS를 부른 횟수, fails = 다시 불러도 받지 못한 구간 수(rt_cd≠"0"). 받지 못한 구간은 빠진 채로 돌려주므로
+// 빈 곳이 있으면 안 되는 계산(7번 장기 검증 lib/bt-ma60.js)은 fails를 보고 실패로 센다
 async function getDaily(symbol, from, to) {
   const token = await getToken();
   from = dt(from, monthsAgo(5)); to = dt(to, today()); // 기본 약 5개월
-  let name = null;
+  let name = null, calls = 0, fails = 0;
   const map = {};
   const periods = splitPeriods(from, to);
   for (let i = 0; i < periods.length; i++) {
@@ -121,7 +124,15 @@ async function getDaily(symbol, from, to) {
       "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + symbol +
       "&FID_INPUT_DATE_1=" + periods[i][0] + "&FID_INPUT_DATE_2=" + periods[i][1] +
       "&FID_PERIOD_DIV_CODE=D&FID_ORG_ADJ_PRC=0";
-    const j = await (await fetch(url, { headers: headers(token, "FHKST03010100") })).json();
+    // 초당 호출 제한 등으로 실패하면 1초 쉬고 한 번 더 부른다
+    let j = null;
+    for (let t = 0; t < 2; t++) {
+      if (t) await sleep(1000);
+      calls++;
+      j = await (await fetch(url, { headers: headers(token, "FHKST03010100") })).json();
+      if (!j.rt_cd || j.rt_cd === "0") break;
+    }
+    if (j.rt_cd && j.rt_cd !== "0") { fails++; continue; }
     if (!name) name = (j.output1 && (j.output1.hts_kor_isnm || j.output1.prdt_name)) || null;
     (j.output2 || []).forEach((x) => {
       if (x.stck_bsop_date && x.stck_clpr)
@@ -130,7 +141,7 @@ async function getDaily(symbol, from, to) {
     });
   }
   const candles = Object.keys(map).sort().map((k) => map[k]); // 과거→최근
-  return { name, candles };
+  return { name, candles, calls, fails };
 }
 
 // 분봉(1분) 조회 — 주식일별분봉조회 FHKST03010230
@@ -695,6 +706,7 @@ async function getRealized(from, to, codeFrom) {
 const { rejectByAuth, isPreview } = require("../lib/dash-auth.js");
 const { buildOpBrief } = require("../lib/op-brief.js");
 const { parseBacktestQuery, runServerBacktest } = require("../lib/bt-run.js");
+const { parseMa60Query, runServerMa60 } = require("../lib/bt-ma60.js");
 
 // Upstash 명령을 JSON 배열 본문으로 보낸다. 판정 캐시는 값이 길어 URL 경로(kvSet)에 넣지 않는다
 async function kvCmd(args) {
@@ -743,6 +755,21 @@ module.exports = async function handler(req, res) {
         kvLock: async (k, ex) => (await kvCmd(["SET", k, "1", "NX", "EX", String(ex)])) === "OK",
         kvDel: (k) => kvCmd(["DEL", k]),
         getDaily, getMinutes, sleep, today, now: Date.now,
+      }, opt));
+      return;
+    }
+
+    // 7번(60일선 장기 하락) 일봉만으로 2~3년 과거 검증. 이어 받기 방식은 backtest와 같다(lib/bt-ma60.js)
+    if (action === "backtest7") {
+      const opt = parseMa60Query(req.query);
+      if (opt.error) return res.status(400).json({ error: opt.error });
+      res.status(200).json(await runServerMa60({
+        hasKv: !!(KV_URL && KV_TOKEN),
+        kvMget: (keys) => kvCmd(["MGET", ...keys]),
+        kvSet: (k, v, ex) => kvCmd(["SET", k, v, "EX", String(ex)]),
+        kvLock: async (k, ex) => (await kvCmd(["SET", k, "1", "NX", "EX", String(ex)])) === "OK",
+        kvDel: (k) => kvCmd(["DEL", k]),
+        getDaily, sleep, today, now: Date.now,
       }, opt));
       return;
     }
@@ -839,3 +866,4 @@ module.exports = async function handler(req, res) {
 // opBrief 첫 계산은 관심종목마다 KIS를 여러 번 불러 수십 초가 걸릴 수 있다(검증 필요: CommonJS에서 이 설정을 읽는지).
 // backtest는 이 60초 안에 끝나도록 budget(기본 30초)까지만 받고 멈춘다(lib/bt-run.js BT_BUDGET)
 module.exports.config = { maxDuration: 60 };
+module.exports.splitPeriods = splitPeriods; // scripts/bt-bench.js가 일봉 나눠 받기 횟수를 같은 계산으로 센다

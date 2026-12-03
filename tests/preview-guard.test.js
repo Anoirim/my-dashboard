@@ -46,6 +46,7 @@ const ROWS = [
   ["trades", kis, { action: "trades" }, "GET", 200, false],
   ["realized", kis, { action: "realized" }, "GET", 200, false],
   ["backtest", kis, { action: "backtest" }, "GET", 400, false],
+  ["backtest7", kis, { action: "backtest7" }, "GET", 400, false],
   ["daily", kis, { action: "daily", symbol: "x" }, "GET", 400, false],
   ["journal 읽기", journal, { kind: "opinion" }, "GET", 503, false],
   ["sync 읽기", sync, { key: "foods" }, "GET", 503, false],
@@ -54,7 +55,7 @@ const ROWS = [
 const OPEN = {
   full: () => true,
   read: (n) => ["opBrief", "balance", "trades", "realized"].includes(n),
-  journal: (n) => ["opBrief", "balance", "trades", "realized", "backtest", "daily", "journal 쓰기", "journal 의견 쓰기", "journal 읽기"].includes(n),
+  journal: (n) => ["opBrief", "balance", "trades", "realized", "backtest", "backtest7", "daily", "journal 쓰기", "journal 의견 쓰기", "journal 읽기"].includes(n),
 };
 const TOKENS = [["전체", FULL], ["읽기", READ], ["journal", JOURNAL], ["틀림", "wrong-token"], ["없음", ""]];
 

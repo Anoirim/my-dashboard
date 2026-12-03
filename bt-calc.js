@@ -208,6 +208,41 @@ async function btEvalDay(dp,s,cs,closes,i,today,opt,stage){
   out.d=d;
   return out;
 }
-if(typeof module!=="undefined"&&module.exports)module.exports={BT_MIN_N,BT_ADJ,BT_GAP,BT_FEE,BT_TAX,ETF_KW,isEtfName,btCost,btDay,btStopScan,
+/* ===== 7번(60일선 장기 하락) 장기 과거 검증 — 일봉만 =====
+   (2026-12-03 개발팀 지시·주인 결정) 분봉은 약 1년만 있어 2~3년을 보려면 일봉만 쓴다. 서버 action=backtest7(lib/bt-ma60.js)
+   - 판정: 그날 종가까지의 종가로 longDownTrend(op-judge.js — 화면 7번과 같은 함수·같은 기준). 가격은 그날 종가
+     (화면 판정이 지난 날을 볼 때도 그날까지 일봉의 마지막 종가를 쓴다)
+   - 거래: 그날 종가에 사서 다음 거래일 종가에 판다. chg = 등락(%, 비용 전), ret = 비용 차감 수익률(btCost)
+     이긴 날 = ret > 0 = 손익분기(왕복 비용)를 넘은 날
+   - 다음 거래일이 오늘이면 종가 확정 전이라 뺀다. 수정주가 어긋남(BT_ADJ 넘게 다름)·80거래일 미만(null)도 뺀다 */
+const BT7_GROUPS={all:()=>true, down7:d=>d.down7===true, notDown7:d=>d.down7===false};
+// cs: 일봉(과거→최신, start보다 80거래일 이상 앞부터). 돌려줌 [{date, down7, chg, ret, move}]
+function btMa60Days(cs,start,today,etf){
+  const closes=cs.map(c=>c.close), out=[];
+  for(let i=0;i+1<cs.length;i++){
+    const c=cs[i], n=cs[i+1];
+    if(c.date<start||n.date>=today)continue;
+    if(!(c.close>0)||!(n.close>0)||Math.abs(n.close/c.close-1)>BT_ADJ)continue;
+    const t=btOp.longDownTrend(closes.slice(Math.max(0,i-79),i+1)); // longDownTrend는 마지막 80개만 본다
+    if(!t)continue;
+    const buy=c.close+btCost(c.close,false,etf), chg=(n.close/c.close-1)*100;
+    out.push({date:c.date, down7:t.down, chg, ret:(n.close-btCost(n.close,true,etf)-buy)/buy*100, move:Math.abs(chg)});
+  }
+  return out;
+}
+// 손익분기 등락(%) — 그날 종가에 사서 다음 날 종가에 팔 때 비용을 메우려면 오르는 폭
+function btMa60Breakeven(etf){return ((1+BT_FEE)/(1-BT_FEE-(etf?0:BT_TAX))-1)*100;}
+// 묶음별 건수·승률(비용 차감 > 0)·등락 평균·중앙값·비용 차감 평균. diff = 7번 걸린 날 − 안 걸린 날
+function btMa60Stats(days){
+  const out={breakeven:btMa60Breakeven(false)};
+  for(const g of Object.keys(BT7_GROUPS)){
+    const l=days.filter(BT7_GROUPS[g]), r=btStats(l,"ret"), c=btStats(l,"chg");
+    out[g]=r&&{n:r.n, win:r.win, chgMean:c.mean, chgMedian:c.median, retMean:r.mean, retMedian:r.median, few:r.n<BT_MIN_N};
+  }
+  const a=out.down7, b=out.notDown7;
+  out.diff=a&&b?{win:a.win-b.win, chgMean:a.chgMean-b.chgMean, chgMedian:a.chgMedian-b.chgMedian, retMean:a.retMean-b.retMean}:null;
+  return out;
+}
+if(typeof module!=="undefined"&&module.exports)module.exports={BT7_GROUPS,btMa60Days,btMa60Breakeven,btMa60Stats,BT_MIN_N,BT_ADJ,BT_GAP,BT_FEE,BT_TAX,ETF_KW,isEtfName,btCost,btDay,btStopScan,
   BR_DEFAULT,BR_VI_GAP_MIN,BR_LIMIT_NEAR,BR_SKIP,brMin,btSkipCause,btRace,btRaceRet,btBreakeven,btMinChunk,btRaceDay,btRaceStats,
   btStats,btSummarize,btEvalDay};

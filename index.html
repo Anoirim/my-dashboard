@@ -519,6 +519,7 @@
       <div class="hint" style="margin-top:8px">
         09:00~09:30 1분봉으로 노션 메모 "주식으로 돈 버는 사람들의 7대 핵심 기술" 1~5번을 적용합니다.
         시초가 = 09:00 봉 시가, 이탈·돌파는 09:30 가격으로 판정합니다. 30분 중간에 고점을 찍고 내려왔으면 "상승 후 하락", 중간에 저점을 찍고 올라왔으면 "하락 후 반등"입니다.
+        2·3·5번은 과거 검증에서 효과가 없어(2026-12-03) 흐리게 표시합니다. 판정 방식은 그대로입니다.
         7번(장기 하락 추세)은 일봉으로 따로 봅니다: 가격이 60일 평균보다 아래이고 그 평균도 20거래일 전보다 내려가는 중이면 "⚠ 7번 접근 금지"를 붙입니다.
         참고용 규칙이며 매매 판단은 직접 하세요.
       </div>
@@ -4072,6 +4073,8 @@ renderMarketCal();
 /* ===== 시초가 30분 판정 =====
    판정 계산(OP_RULES·opJudge·longDownTrend)은 op-judge.js에 있다. 서버 opBrief(api/kis.js)와 같은 판정을 쓰기 위해서다 */
 const OP_COLOR={flat:"var(--muted)",no:"var(--danger)",up:"var(--accent2)",up2:"var(--accent2)"};
+// 과거 검증에서 효과 없다고 나온 규칙(2026-12-03 주인 결정). 판정·계산은 그대로 두고 화면에서만 흐리게 + 표시를 붙인다
+const OP_NO_EFFECT={rules:[2,3,5],tag:"효과 없음(검증 2026-12-03)"};
 let watchStocks=JSON.parse(localStorage.getItem("watchStocks")||"[]"); // [{code,name}]
 let opFlatPct=+localStorage.getItem("opFlatPct")||1;
 let opBusy=false;
@@ -4184,6 +4187,8 @@ function opAdvice(rule,down){
     }
     const s0=S&&S.k.ret[key];
     dim=!!S&&!hit&&ok(s0);
+    // 2·3·5번은 주인 결정(OP_NO_EFFECT)으로 검증 결과 줄을 "효과 없음"으로 고정한다(이 기기 과거 검증 전이어도)
+    if(OP_NO_EFFECT.rules.includes(rule)){dim=true; out.push({c:"muted",t:`${lb} ${rule}번 신호는 참고만 — ${OP_NO_EFFECT.tag}`}); return {lines:out, dim};}
     out.push(!S?{c:"",t:`${lb} 신호 — 과거 검증 전이라 믿어도 되는지 아직 모름`}
       :hit?{c:"",t:`${lb} 신호 — 과거 검증에서 효과 있었음(${BT_SELL[hit.k]}에 팔면 평균 ${f(hit.m)}, 평소 ${f(hit.all)})`}
       :ok(s0)?{c:"muted",t:`${lb} 신호는 참고만 — 과거 검증에서 효과 없었음(평균 ${f(s0.m)}, 평소 ${f(S.k.ret.all)})`}
@@ -4247,10 +4252,13 @@ function opRowHtml(s,res){
     <span class="dd">${hm(r.t1)} 이후 판정</span>${opAdviceHtml(opAdvice(0,down))}<span class="why">${facts}${t7}</span>${nw}</div>`;
   const rule=OP_RULES[r.rule], adv=opAdvice(r.rule,down);
   // 과거 검증에서 효과 없던 🟢·🔴는 색을 빼고 흐리게. 눈에 띄는 색이 "믿어도 된다"로 읽히지 않게
-  const col=adv.dim?"var(--muted)":OP_COLOR[rule.sig], fade=adv.dim?";opacity:.6":"";
+  // 2·3·5번은 주인 결정(OP_NO_EFFECT)으로 늘 흐리게 하고 표시를 붙인다
+  const noEff=OP_NO_EFFECT.rules.includes(r.rule), dim=adv.dim||noEff;
+  const col=dim?"var(--muted)":OP_COLOR[rule.sig], fade=dim?";opacity:.6":"";
+  const tagNo=noEff?`<span class="mk-tag" style="color:var(--muted);background:transparent;border:1px dashed var(--muted)" title="과거 검증에서 이 규칙은 평소와 차이가 없었습니다. 판정은 그대로 보여 줍니다">${OP_NO_EFFECT.tag}</span>`:"";
   return `<div class="mk-item" style="border-color:${down||risk.length?"var(--danger)":col}">${head}
-    <span class="mk-tag" style="color:${col};background:transparent;border:1px solid ${col}${fade}">${rule.label}</span>${lateTag}${tag7}
-    <span class="dd" style="color:${col}">규칙 ${r.rule}</span>
+    <span class="mk-tag" style="color:${col};background:transparent;border:1px solid ${col}${fade}">${rule.label}</span>${tagNo}${lateTag}${tag7}
+    <span class="dd" style="color:${col}${fade}">규칙 ${r.rule}</span>
     ${opAdviceHtml(adv)}<span class="why">${facts}<br>${rule.txt}${t7}</span>${nw}</div>`;
 }
 // 판정 결과를 들고 있다가 과거 검증 요약이 바뀌면 다시 그린다(다시 받지 않음)
