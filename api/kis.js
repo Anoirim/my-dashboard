@@ -81,6 +81,27 @@ function headers(token, tr_id, key, secret) {
   };
 }
 
+// KIS 조회 공용: rt_cd가 "0"이 아니면 쉬었다가 다시 부른다.
+// KIS는 천천히 불러도 가끔 "호출 후처리(MCI전송) 오류"(rt_cd≠"0")를 준다(2026-11-19 분봉 실측, 6일 중 2일).
+// 실패를 빈 output으로 넘기면 화면은 "데이터 없음"으로 속고 백테스트는 빈 날을 저장하므로, ok가 false면 호출 쪽이 error를 돌려준다.
+// waits = 재시도 전 쉬는 시간(ms), 길이가 곧 재시도 횟수. okMsgCd = rt_cd≠"0"이어도 정상으로 볼 msg_cd(조건검색 0건 MCA05918)
+const KIS_WAITS = [500, 1000];
+const ACCT_WAITS = [1000]; // 계좌 조회는 계좌 간 600ms 지연이 있고 계좌·구간이 많아, 예전처럼 1초 쉬고 1번만 다시 부른다
+async function kisGet(url, h, waits = KIS_WAITS, okMsgCd) {
+  let j = null, trCont = "", t = 0;
+  for (;; t++) {
+    if (t) await sleep(waits[t - 1]);
+    const r = await fetch(url, { headers: h });
+    trCont = r.headers.get("tr_cont") || "";
+    // 호출 제한·서버 오류 때 JSON이 아닌 응답이 올 수 있다. 읽기 실패도 실패 응답으로 보고 다시 부른다
+    j = await r.json().catch(() => ({ msg1: "응답을 읽지 못했습니다(HTTP " + r.status + ")." }));
+    if (j.rt_cd === "0" || (okMsgCd && j.msg_cd === okMsgCd) || t >= waits.length) break;
+  }
+  return { j, trCont, ok: j.rt_cd === "0" || (!!okMsgCd && j.msg_cd === okMsgCd), tries: t + 1 };
+}
+const kisFailText = (k) => "KIS 조회 실패(" + k.tries + "번 시도): " + (k.j.msg1 || "응답 실패");
+const kisFail = (k, extra) => ({ ...extra, error: kisFailText(k) + " 잠시 뒤 다시 눌러 보세요.", kisFail: true });
+
 const num = (v) => (v === undefined || v === null || v === "" ? null : Number(v));
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, ""); // UTC 필드 기준(splitPeriods의 UTC 날짜와 짝)
 // 서버(Vercel)는 UTC라 그냥 new Date()로 자르면 한국 자정~오전 9시에는 어제 날짜가 된다. 한국 시간으로 옮겨 자른다
@@ -95,9 +116,10 @@ async function getPrice(symbol) {
   const url =
     BASE + "/uapi/domestic-stock/v1/quotations/inquire-price" +
     "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + symbol;
-  const j = await (await fetch(url, { headers: headers(token, "FHKST01010100") })).json();
-  const o = j.output || {};
-  if (!o.stck_prpr) return { error: "데이터 없음", raw: j.msg1 || null };
+  const k = await kisGet(url, headers(token, "FHKST01010100"));
+  if (!k.ok) return kisFail(k);
+  const o = k.j.output || {};
+  if (!o.stck_prpr) return { error: "데이터 없음", raw: k.j.msg1 || null };
   return {
     name: o.hts_kor_isnm || symbol,
     price: num(o.stck_prpr), diff: num(o.prdy_vrss), rate: num(o.prdy_ctrt),
@@ -109,8 +131,8 @@ async function getPrice(symbol) {
 }
 
 // 일봉은 1회 응답이 약 100건(5개월)으로 잘려서, 긴 기간은 3개월씩 나눠 받아 합친다.
-// calls = KIS를 부른 횟수, fails = 다시 불러도 받지 못한 구간 수(rt_cd≠"0"). 받지 못한 구간은 빠진 채로 돌려주므로
-// 빈 곳이 있으면 안 되는 계산(7번 장기 검증 lib/bt-ma60.js)은 fails를 보고 실패로 센다
+// calls = KIS를 부른 횟수(재시도 포함), fails = 다시 불러도 받지 못한 구간 수(rt_cd≠"0").
+// 한 구간이라도 받지 못하면 받은 것까지 버리고 error + 빈 candles + fails를 돌려준다(7번 장기 검증 lib/bt-ma60.js는 fails로 실패를 센다)
 async function getDaily(symbol, from, to) {
   const token = await getToken();
   from = dt(from, monthsAgo(5)); to = dt(to, today()); // 기본 약 5개월
@@ -124,15 +146,11 @@ async function getDaily(symbol, from, to) {
       "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + symbol +
       "&FID_INPUT_DATE_1=" + periods[i][0] + "&FID_INPUT_DATE_2=" + periods[i][1] +
       "&FID_PERIOD_DIV_CODE=D&FID_ORG_ADJ_PRC=0";
-    // 초당 호출 제한 등으로 실패하면 1초 쉬고 한 번 더 부른다
-    let j = null;
-    for (let t = 0; t < 2; t++) {
-      if (t) await sleep(1000);
-      calls++;
-      j = await (await fetch(url, { headers: headers(token, "FHKST03010100") })).json();
-      if (!j.rt_cd || j.rt_cd === "0") break;
-    }
-    if (j.rt_cd && j.rt_cd !== "0") { fails++; continue; }
+    const k = await kisGet(url, headers(token, "FHKST03010100"));
+    calls += k.tries;
+    // 구간 하나라도 빠지면 그 몇 달이 조용히 비므로(장기 하락 판정·백테스트가 틀어진다) 받은 것까지 버리고 error로 돌려준다
+    if (!k.ok) return kisFail(k, { name, candles: [], calls, fails: fails + 1 });
+    const j = k.j;
     if (!name) name = (j.output1 && (j.output1.hts_kor_isnm || j.output1.prdt_name)) || null;
     (j.output2 || []).forEach((x) => {
       if (x.stck_bsop_date && x.stck_clpr)
@@ -161,18 +179,10 @@ async function getMinutes(symbol, date, hour, count) {
     "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + symbol +
     "&FID_INPUT_DATE_1=" + date + "&FID_INPUT_HOUR_1=" + hour +
     "&FID_PW_DATA_INCU_YN=Y&FID_FAKE_TICK_INCU_YN=N";
-  // KIS가 0.6초 간격으로 불러도 가끔 "호출 후처리(MCI전송) 오류"(rt_cd≠"0")를 준다(2026-11-19 실측, 6일 중 2일).
-  // 실패를 빈 분봉으로 넘기면 화면은 "분봉 없음"으로 속고 백테스트는 빈 날을 저장해 버리므로,
-  // 0.5초·1초 쉬고 두 번 더 부르고, 그래도 실패면 error로 돌려준다
-  let j = null;
-  for (let t = 0; t < 3; t++) {
-    if (t) await sleep(500 * t);
-    j = await (await fetch(url, { headers: headers(token, "FHKST03010230") })).json();
-    if (j.rt_cd === "0") break;
-  }
-  if (j.rt_cd !== "0")
-    return { error: "KIS 일시 오류(3번 시도): " + (j.msg1 || "응답 실패") + " 잠시 뒤 다시 눌러 보세요.", kisFail: true, date, hour, candles: [] };
-  const rows = j.output2 || [];
+  // 실패를 빈 분봉으로 넘기면 화면은 "분봉 없음"으로 속고 백테스트는 빈 날을 저장해 버린다(kisGet 주석)
+  const k = await kisGet(url, headers(token, "FHKST03010230"));
+  if (!k.ok) return kisFail(k, { date, hour, candles: [] });
+  const rows = k.j.output2 || [];
   const candles = rows
     .filter((x) => x.stck_bsop_date === date && x.stck_cntg_hour && x.stck_prpr)
     .map((x) => ({
@@ -202,13 +212,14 @@ async function getRank(market, sort, rate1, rate2) {
     fid_rsfl_rate1: rate1, fid_rsfl_rate2: rate2,
   };
   const url = BASE + "/uapi/domestic-stock/v1/ranking/fluctuation?" + new URLSearchParams(q).toString();
-  const r = await fetch(url, { headers: headers(token, "FHPST01700000") });
-  const j = await r.json();
+  const k = await kisGet(url, headers(token, "FHPST01700000"));
+  if (!k.ok) return kisFail(k, { market, sort, rate1, rate2, rows: [] });
+  const j = k.j;
   const rows = j.output || j.output1 || [];
   return {
     market, sort, rate1, rate2,
     count: rows.length,
-    trCont: r.headers.get("tr_cont"),
+    trCont: k.trCont,
     rows: rows.map((x) => ({
       rank: num(x.data_rank), code: x.stck_shrn_iscd, name: x.hts_kor_isnm,
       price: num(x.stck_prpr), rate: num(x.prdy_ctrt), vol: num(x.acml_vol),
@@ -233,7 +244,9 @@ function htsId() {
 async function getCondList() {
   const token = await getToken();
   const url = BASE + "/uapi/domestic-stock/v1/quotations/psearch-title?user_id=" + encodeURIComponent(htsId());
-  const j = await (await fetch(url, { headers: headers(token, "HHKST03900300") })).json();
+  const k = await kisGet(url, headers(token, "HHKST03900300"));
+  if (!k.ok) return kisFail(k, { conds: [] });
+  const j = k.j;
   const rows = j.output2 || [];
   return {
     conds: rows.map((x) => ({ seq: String(x.seq), name: x.condition_nm || x.cond_nm || x.name || null })),
@@ -244,7 +257,9 @@ async function getCondList() {
 async function getCondResult(seq) {
   const token = await getToken();
   const url = BASE + "/uapi/domestic-stock/v1/quotations/psearch-result?user_id=" + encodeURIComponent(htsId()) + "&seq=" + seq;
-  const j = await (await fetch(url, { headers: headers(token, "HHKST03900400") })).json();
+  const k = await kisGet(url, headers(token, "HHKST03900400"), KIS_WAITS, "MCA05918");
+  if (!k.ok) return kisFail(k, { seq, rows: [], count: 0 });
+  const j = k.j;
   if (j.msg_cd === "MCA05918") return { seq, rows: [], count: 0, msg: "조건에 맞는 종목이 없습니다." };
   const rows = j.output2 || [];
   return {
@@ -278,8 +293,9 @@ async function getIndex(code, from, to) {
       "?FID_COND_MRKT_DIV_CODE=U&FID_INPUT_ISCD=" + code +
       "&FID_INPUT_DATE_1=" + periods[i][0] + "&FID_INPUT_DATE_2=" + periods[i][1] +
       "&FID_PERIOD_DIV_CODE=D";
-    const j = await (await fetch(url, { headers: headers(token, "FHKUP03500100") })).json();
-    const rows = j.output2 || [];
+    const k = await kisGet(url, headers(token, "FHKUP03500100"));
+    if (!k.ok) return kisFail(k, { code, candles: [], rawKeys }); // 구간이 조용히 빠지지 않게(getDaily와 같은 이유)
+    const rows = k.j.output2 || [];
     if (!rawKeys && rows.length) rawKeys = Object.keys(rows[0]);
     rows.forEach((x) => {
       const d = pick(x, IDX_F.date), c = num(pick(x, IDX_F.close));
@@ -366,7 +382,9 @@ async function getFinance(symbol) {
   const url =
     BASE + "/uapi/domestic-stock/v1/finance/financial-ratio" +
     "?FID_DIV_CLS_CODE=0&fid_cond_mrkt_div_code=J&fid_input_iscd=" + symbol;
-  const j = await (await fetch(url, { headers: headers(token, "FHKST66430300") })).json();
+  const k = await kisGet(url, headers(token, "FHKST66430300"));
+  if (!k.ok) return kisFail(k);
+  const j = k.j;
   const o = (j.output && j.output[0]) || null;
   if (!o) return { error: "재무 데이터 없음" };
   return {
@@ -384,8 +402,9 @@ async function getEtf(symbol) {
   const url =
     BASE + "/uapi/etfetn/v1/quotations/inquire-price" +
     "?FID_COND_MRKT_DIV_CODE=J&FID_INPUT_ISCD=" + symbol;
-  const j = await (await fetch(url, { headers: headers(token, "FHPST02400000") })).json();
-  const o = j.output || {};
+  const k = await kisGet(url, headers(token, "FHPST02400000"));
+  if (!k.ok) return kisFail(k, { nav: null, navRate: null });
+  const o = k.j.output || {};
   return { nav: num(o.nav), navRate: num(o.nav_prdy_ctrt) };
 }
 
@@ -393,20 +412,35 @@ async function getEtf(symbol) {
 async function getFull(symbol) {
   const p = await getPrice(symbol);          // 토큰 최초 발급(캐시)
   if (p.error) return p;
+  // 일봉·재무·NAV는 없어도 현재가는 보여 주되, 빠진 이유를 warn으로 함께 돌려준다(화면이 "데이터 없음"으로 속지 않게)
+  const warn = [];
   let name = p.name, candles = [];
-  try { const dd = await getDaily(symbol); name = dd.name || name; candles = dd.candles; } catch (e) {}
+  try {
+    const dd = await getDaily(symbol);
+    if (dd.error) warn.push("일봉 " + dd.error);
+    name = dd.name || name; candles = dd.candles;
+  } catch (e) { warn.push("일봉 " + e.message); }
   // ETF는 PER·PBR이 0으로 온다. 값이 없으면 num()이 null을 주고 null===0은 false라
   // 응답이 빠진 일반주가 ETF로 오분류되지는 않는다(느슨한 비교로 바꾸지 말 것).
   const isEtf = p.per === 0 && p.pbr === 0;
   if (isEtf) {
     let nav = null, navRate = null;
-    try { const e = await getEtf(symbol); nav = e.nav; navRate = e.navRate; } catch (err) {}
+    try {
+      const e = await getEtf(symbol);
+      if (e.error) warn.push("NAV " + e.error);
+      nav = e.nav; navRate = e.navRate;
+    } catch (err) { warn.push("NAV " + err.message); }
     const disparity = nav && p.price ? ((p.price - nav) / nav) * 100 : null; // 괴리율
-    return { ...p, name, candles, isEtf: true, nav, navRate, disparity };
+    return { ...p, name, candles, isEtf: true, nav, navRate, disparity, warn: warn.length ? warn : null };
   }
   let roe = null, debtRatio = null;
-  try { const f = await getFinance(symbol); if (f && !f.error) { roe = f.roe; debtRatio = f.debtRatio; } } catch (e) {}
-  return { ...p, name, candles, isEtf: false, roe, debtRatio };
+  try {
+    const f = await getFinance(symbol);
+    // "재무 데이터 없음"(정상 응답에 칸이 빈 종목)은 경고하지 않는다. KIS 조회 실패만 알린다
+    if (f.kisFail) warn.push("재무 " + f.error);
+    else if (!f.error) { roe = f.roe; debtRatio = f.debtRatio; }
+  } catch (e) { warn.push("재무 " + e.message); }
+  return { ...p, name, candles, isEtf: false, roe, debtRatio, warn: warn.length ? warn : null };
 }
 
 // --- 잔고조회 (계좌별 각자의 API 키 사용) ---
@@ -428,7 +462,6 @@ function acctConfigs() {
   return list.filter((a) => a.no.length >= 10);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const isRate = (m) => /초당|거래건수|EGW00201|초과/.test(m || ""); // 초당 호출 제한 응답 판정
 async function balanceOnce(a, trId) {
   const token = await getTokenFor(a.key, a.secret); // 계좌별 키로 토큰
   const q = new URLSearchParams({
@@ -437,7 +470,7 @@ async function balanceOnce(a, trId) {
     FNCG_AMT_AUTO_RDPT_YN: "N", PRCS_DVSN: "00", CTX_AREA_FK100: "", CTX_AREA_NK100: "",
   }).toString();
   const url = BASE + "/uapi/domestic-stock/v1/trading/inquire-balance?" + q;
-  return (await fetch(url, { headers: headers(token, trId, a.key, a.secret) })).json();
+  return kisGet(url, headers(token, trId, a.key, a.secret), ACCT_WAITS);
 }
 async function getBalance() {
   const accts = acctConfigs();
@@ -450,10 +483,10 @@ async function getBalance() {
     const a = accts[i];
     if (i > 0) await sleep(600); // 계좌 간 간격(초당 제한 회피)
     try {
-      let j = await balanceOnce(a, trId);
-      // 초당 제한이면 잠시 후 1회 재시도
-      if (j.rt_cd !== "0" && isRate(j.msg1)) { await sleep(1000); j = await balanceOnce(a, trId); }
-      if (j.rt_cd !== "0") { errors.push(a.label + ": " + (j.msg1 || "조회 실패")); continue; }
+      // 예전에는 초당 제한일 때만 다시 불렀다. MCI전송 오류 같은 일시 실패도 같은 1회 재시도로 받는다(kisGet)
+      const k = await balanceOnce(a, trId);
+      if (!k.ok) { errors.push(a.label + ": " + kisFailText(k)); continue; }
+      const j = k.j;
       (j.output1 || []).forEach((o) => {
         const qty = num(o.hldg_qty);
         if (!qty) return;
@@ -510,8 +543,7 @@ async function tradesOnce(a, trId, from, to, fk, nk) {
   const url = BASE + "/uapi/domestic-stock/v1/trading/inquire-daily-ccld?" + q;
   const h = headers(token, trId, a.key, a.secret);
   if (fk || nk) h.tr_cont = "N"; // 다음 페이지 요청
-  const r = await fetch(url, { headers: h });
-  return { json: await r.json(), trCont: r.headers.get("tr_cont") || "" };
+  return kisGet(url, h, ACCT_WAITS);
 }
 // KIS는 3개월 경계로 TR이 갈려 긴 기간을 한 번에 못 받는다. 3개월 미만 구간으로 잘라 순차 조회한다.
 const parseYmd = (s) => new Date(Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8)));
@@ -534,13 +566,9 @@ async function tradesPaged(a, from, to, trades, errors) {
   let fk = "", nk = "";
   for (let page = 0; page < 20; page++) { // 연속조회 무한루프 방지
     if (page > 0) await sleep(200);
-    let { json: j, trCont } = await tradesOnce(a, trId, from, to, fk, nk);
-    // 초당 제한이면 잠시 후 같은 페이지를 1회 재시도
-    if (j.rt_cd !== "0" && isRate(j.msg1)) {
-      await sleep(1000);
-      ({ json: j, trCont } = await tradesOnce(a, trId, from, to, fk, nk));
-    }
-    if (j.rt_cd !== "0") { errors.push(a.label + " " + from + ": " + (j.msg1 || "조회 실패")); return; }
+    const k = await tradesOnce(a, trId, from, to, fk, nk); // 실패하면 같은 페이지를 1초 뒤 1회 재시도(kisGet)
+    if (!k.ok) { errors.push(a.label + " " + from + ": " + kisFailText(k)); return; }
+    const j = k.j, trCont = k.trCont;
     // 체결내역 필드명이 확정되지 않아 임의 변환 없이 원본 키를 그대로 보존한다
     (j.output1 || []).forEach((o) => trades.push({ account: a.label, ...o }));
     if (trCont !== "M" && trCont !== "F") return;
@@ -588,20 +616,16 @@ async function realizedOnce(a, trId, from, to, fk, nk) {
   const url = BASE + "/uapi/domestic-stock/v1/trading/inquire-period-profit?" + q;
   const h = headers(token, trId, a.key, a.secret);
   if (fk || nk) h.tr_cont = "N";
-  const r = await fetch(url, { headers: h });
-  return { json: await r.json(), trCont: r.headers.get("tr_cont") || "" };
+  return kisGet(url, h, ACCT_WAITS);
 }
 async function realizedPaged(a, from, to, byDate, diag, errors) {
   const trId = IS_MOCK ? "VTTC8708R" : "TTTC8708R";
   let fk = "", nk = "";
   for (let page = 0; page < 20; page++) {
     if (page > 0) await sleep(200);
-    let { json: j, trCont } = await realizedOnce(a, trId, from, to, fk, nk);
-    if (j.rt_cd !== "0" && isRate(j.msg1)) {
-      await sleep(1000);
-      ({ json: j, trCont } = await realizedOnce(a, trId, from, to, fk, nk));
-    }
-    if (j.rt_cd !== "0") { errors.push(a.label + " " + from + ": " + (j.msg1 || "조회 실패")); return; }
+    const k = await realizedOnce(a, trId, from, to, fk, nk);
+    if (!k.ok) { errors.push(a.label + " " + from + ": " + kisFailText(k)); return; }
+    const j = k.j, trCont = k.trCont;
     const rows = j.output1 || [];
     if (!diag.rawKeys && rows.length) { diag.rawKeys = Object.keys(rows[0]); diag.raw1 = rows[0]; }
     rows.forEach((o) => {
@@ -633,19 +657,15 @@ async function tradeProfitOnce(a, from, to, fk, nk) {
   const url = BASE + "/uapi/domestic-stock/v1/trading/inquire-period-trade-profit?" + q;
   const h = headers(token, "TTTC8715R", a.key, a.secret);
   if (fk || nk) h.tr_cont = "N";
-  const r = await fetch(url, { headers: h });
-  return { json: await r.json(), trCont: r.headers.get("tr_cont") || "" };
+  return kisGet(url, h, ACCT_WAITS);
 }
 async function tradeProfitPaged(a, from, to, byKey, errors) {
   let fk = "", nk = "";
   for (let page = 0; page < 20; page++) {
     if (page > 0) await sleep(200);
-    let { json: j, trCont } = await tradeProfitOnce(a, from, to, fk, nk);
-    if (j.rt_cd !== "0" && isRate(j.msg1)) {
-      await sleep(1000);
-      ({ json: j, trCont } = await tradeProfitOnce(a, from, to, fk, nk));
-    }
-    if (j.rt_cd !== "0") { errors.push(a.label + " 종목별 " + from + ": " + (j.msg1 || "조회 실패")); return; }
+    const k = await tradeProfitOnce(a, from, to, fk, nk);
+    if (!k.ok) { errors.push(a.label + " 종목별 " + from + ": " + kisFailText(k)); return; }
+    const j = k.j, trCont = k.trCont;
     (j.output1 || []).forEach((o) => {
       const d = o.trad_dt, code = String(o.pdno || "").trim();
       if (!d || !code) return;

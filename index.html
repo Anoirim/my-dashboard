@@ -2341,7 +2341,7 @@ async function fillSwPrice(ev){
     const code=lastHoldings[i].code;
     const r=await kisFetch("?action=quote&symbol="+code);
     if(r&&r.price){$("swSell").value=r.price;}
-    else{out.style.display="block";out.innerHTML='<div class="easy-n">현재가를 받지 못했어요.</div>';}
+    else{out.style.display="block";out.innerHTML='<div class="easy-n">현재가를 받지 못했어요.'+(r&&r.error?" "+esc(r.error):"")+'</div>';}
   }catch(e){out.style.display="block";out.innerHTML='<div class="easy-n">현재가 조회 실패: '+e.message+'</div>';}
   finally{swPriceBusy=false;if(btn){btn.disabled=false;btn.textContent="현재가";}}
 }
@@ -2467,7 +2467,8 @@ async function loadStockKR(silent){
     }
     $("stockMeta").innerHTML=`고가 ${d.high.toLocaleString()} · 저가 ${d.low.toLocaleString()} · 시가 ${d.open.toLocaleString()} · 전일 ${d.prevClose.toLocaleString()}`+holdLine;
     $("stockResult").style.display="block";
-    msg.textContent="갱신: "+new Date().toLocaleTimeString("ko-KR")+($("autoRefresh").checked?" · 실시간 켜짐":"");
+    msg.textContent="갱신: "+new Date().toLocaleTimeString("ko-KR")+($("autoRefresh").checked?" · 실시간 켜짐":"")
+      +(d.warn?" · ⚠ "+d.warn.join(" / "):""); // 일봉·재무·NAV가 KIS 오류로 빠졌을 때(차트·해석이 비는 이유)
     if(!silent){
       // 전체 응답에 재무·차트 포함
       lastFinanceKR=(d.roe!=null||d.debtRatio!=null)?{roe:d.roe,debtRatio:d.debtRatio}:null;
