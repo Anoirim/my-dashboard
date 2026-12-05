@@ -1,12 +1,13 @@
 // 계좌 손실 차단 표시 계산(loss-guard.js) 단위 테스트. 실행: node tests/loss-guard.test.js
 // 종목코드는 가짜 값만 쓴다(000001 등)
 const assert = require("assert");
-const { lgMonday, lgFetchFrom, lgDayNet, lgCalc, LG_DEFAULT } = require("../loss-guard.js");
+const { lgMonday, lgFetchFrom, lgDayNet, lgCalc, lgTopText, LG_DEFAULT } = require("../loss-guard.js");
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log("ok -", name); };
 const row = (date, code, realized, fee = 0, tax = 0) => ({ date, code, name: "가짜" + code, realized, fee, tax, sell: 1 });
-const cfg = (o) => ({ ...LG_DEFAULT, ...o });
+// 기본 한도(이번 달·연속)를 끈 상태에서 시작해 각 시험이 정한 한도만 본다
+const cfg = (o) => ({ ...LG_DEFAULT, month: "", streak: "", ...o });
 const item = (r, k) => r.items.find((i) => i.key === k);
 
 t("주 경계: 월요일 계산", () => {
@@ -16,10 +17,17 @@ t("주 경계: 월요일 계산", () => {
   assert.strictEqual(lgMonday("20260101"), "20251229"); // 해 넘김
 });
 
-t("받기 시작일 = 1일과 그 주 월요일 중 이른 날", () => {
-  assert.strictEqual(lgFetchFrom("20261203"), "20261130"); // 주가 지난달에 걸침 → 월요일
-  assert.strictEqual(lgFetchFrom("20261215"), "20261201"); // 1일이 더 이름
-  assert.strictEqual(lgFetchFrom("20260101"), "20251229");
+t("받기 시작일 = 연속 손실을 셀 수 있게 3달 전 다음 날부터(서버 한 번 조회)", () => {
+  assert.strictEqual(lgFetchFrom("20261203"), "20260904");
+  assert.strictEqual(lgFetchFrom("20260531"), "20260301"); // 2월 말일로 당긴 뒤 하루 뒤
+  assert.strictEqual(lgFetchFrom("20260101"), "20251002");
+});
+
+t("연속 손실: 매도 없는 날(매수 수수료만)은 세지도 끊지도 않음", () => {
+  const rows = [row("20261201", "000001", -1), { ...row("20261202", "000002", -300), sell: 0 }, row("20261203", "000001", -1)];
+  const r = lgCalc(rows, cfg({ streak: "3", month: "1000000" }), "20261203", null);
+  assert.strictEqual(item(r, "streak").loss, 2);
+  assert.strictEqual(item(r, "month").loss, 302); // 월 합에는 넣음
 });
 
 t("주 경계: 지난주 손실은 이번 주에 안 들어감", () => {
@@ -103,6 +111,66 @@ t("미래 날짜 행은 무시", () => {
   const r = lgCalc([row("20261204", "000001", -50000)], cfg({ day: "1000", streak: "1" }), "20261203");
   assert.strictEqual(item(r, "day").loss, 0);
   assert.strictEqual(item(r, "streak").loss, 0);
+});
+
+// ===== 실제 기록(증권사 실현손익 조회, 투자팀 2026-12-05 확인)을 고정 값으로 넣은 시험 =====
+// 매도일은 sell>0, 매수 수수료만 있는 날(05-08·05-12)은 sell 0. 종목코드는 가짜
+const real = [
+  { date: "20260508", realized: -1316, sell: 0 },
+  { date: "20260512", realized: -189, sell: 0 },
+  { date: "20260515", realized: -534658, sell: 1 },
+  { date: "20260527", realized: -864068, sell: 1 },
+  { date: "20260601", realized: -400376, sell: 1 },
+  { date: "20260907", realized: 3534, sell: 1 },
+  { date: "20260922", realized: 98116, sell: 1 },
+  { date: "20260923", realized: 162483, sell: 1 },
+].map((r) => ({ ...r, code: "000001", name: "가짜", fee: 0, tax: 0 }));
+const onDay = (d) => lgCalc(real, { ...LG_DEFAULT }, d, null);
+
+t("기본 한도 = 이번 달 1,000,000원 · 연속 3번", () => {
+  assert.strictEqual(LG_DEFAULT.month, "1000000");
+  assert.strictEqual(LG_DEFAULT.streak, "3");
+});
+
+t("실제 기록 05-15: 띠 안 뜸 (월 −536,163 · 연속 1번, 수수료만 낸 날은 안 셈)", () => {
+  const r = onDay("20260515");
+  assert.strictEqual(item(r, "month").loss, 536163);
+  assert.strictEqual(item(r, "streak").loss, 1);
+  assert.strictEqual(lgTopText(r), "");
+});
+
+t("실제 기록 05-27 두 번째 손절 직후: 띠 뜸 (월 −1,400,231 ≤ −1,000,000)", () => {
+  const r = onDay("20260527");
+  assert.strictEqual(item(r, "month").loss, 1400231);
+  assert.strictEqual(item(r, "month").state, "hit");
+  assert.strictEqual(item(r, "streak").loss, 2);
+  assert.strictEqual(lgTopText(r), "⏸ 새 매매 보류 표시: 이번 달 실현손실 −1,400,231원 (한도 −1,000,000원)");
+});
+
+t("실제 기록 06-01: 띠 뜸 (달이 바뀌어 월 −400,376이지만 손실 3번 연속)", () => {
+  const r = onDay("20260601");
+  assert.strictEqual(item(r, "month").loss, 400376);
+  assert.strictEqual(item(r, "month").state, "ok");
+  assert.strictEqual(item(r, "streak").loss, 3);
+  assert.strictEqual(item(r, "streak").state, "hit");
+  // 기록이 05-08부터라 그 앞 매도를 몰라 "이상"이 붙는다. 앞에 이익 매도일이 있으면 "3번 연속"
+  assert.strictEqual(lgTopText(r), "⏸ 새 매매 보류 표시: 손실 3번 이상 연속 (한도 3번)");
+  const withPrev = [{ ...real[0], date: "20260420", realized: 5000, sell: 1 }, ...real];
+  assert.strictEqual(lgTopText(lgCalc(withPrev, { ...LG_DEFAULT }, "20260601", null)), "⏸ 새 매매 보류 표시: 손실 3번 연속 (한도 3번)");
+});
+
+t("실제 기록 09-07 이익 뒤: 연속 0번, 띠 없음 (09-23까지)", () => {
+  for (const d of ["20260907", "20260922", "20260923"]) {
+    const r = onDay(d);
+    assert.strictEqual(item(r, "streak").loss, 0, d);
+    assert.strictEqual(lgTopText(r), "", d);
+  }
+});
+
+t("문구에 권유 낱말 없음", () => {
+  const txt = lgTopText(lgCalc(real, { ...LG_DEFAULT, day: "1", week: "1" }, "20260527", null));
+  assert.ok(txt.startsWith("⏸ 새 매매 보류 표시: "));
+  assert.ok(!/사라|팔라|매수하|매도하/.test(txt), txt);
 });
 
 console.log(`\n${n}개 통과`);

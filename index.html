@@ -311,11 +311,16 @@
   .b-mid{background:rgba(245,166,35,.15);color:#f5a623}
   .b-low{background:rgba(139,151,173,.15);color:var(--muted)}
   /* 미리보기 배포 띠: 서버(action=env)가 미리보기라고 할 때만 보인다 */
+  .lg-top{margin:0 0 10px;padding:8px 12px;border-radius:8px;border:1px solid #f5a623;background:rgba(245,166,35,.16);color:#f5a623;font-weight:700;font-size:14px;cursor:pointer}
+  .lg-top .hint{font-weight:500}
+  .lg-top.stale{opacity:.6}
   .preview-band{position:sticky;top:0;z-index:50;margin:-4px 0 10px;padding:8px 12px;border-radius:8px;background:#b45309;color:#fff;font-weight:700;text-align:center;letter-spacing:.02em}
 </style>
 </head>
 <body>
   <div id="previewBand" class="preview-band" style="display:none">미리보기 — 저장·주문 안 됨</div>
+  <!-- 손실 한도 도달 띠: 표시만, 주문은 막지 않음. 누르면 재무부(내 계좌 현황의 손실 한도 설정) -->
+  <div id="lgTop" class="lg-top" style="display:none" onclick="switchDept('fin')" title="표시만 합니다. 주문은 막지 않습니다. 한도는 재무부 > 내 계좌 현황 > 손실 한도 설정"></div>
   <h1>나의 대시보드</h1>
   <div class="sub" id="today"></div>
 
@@ -657,11 +662,11 @@
             <label>이번 주 <input type="number" id="lgWeek" min="0" step="any" placeholder="비우면 끔" onchange="setLg('week',this.value)"></label>
             <label>이번 달 <input type="number" id="lgMonth" min="0" step="any" placeholder="비우면 끔" onchange="setLg('month',this.value)"></label>
             <label>단위 <select id="lgUnit" onchange="setLg('unit',this.value)"><option value="won">원</option><option value="pct">% (순투입 대비)</option></select></label>
-            <label>연속 손실 <input type="number" id="lgStreak" min="0" step="1" placeholder="비우면 끔" style="width:80px" onchange="setLg('streak',this.value)"> 일</label>
+            <label>연속 손실 <input type="number" id="lgStreak" min="0" step="1" placeholder="비우면 끔" style="width:80px" onchange="setLg('streak',this.value)"> 번</label>
             <label title="끄면 실현손익에서 수수료·세금을 한 번 더 빼서 계산합니다"><input type="checkbox" id="lgCost" onchange="setLg('costIncl',this.checked)"> 실현손익에 비용(수수료·세금) 포함됨</label>
           </div>
           <div class="hint" id="lgLongList"></div>
-          <div class="hint">실현손익(확정된 매매 손익)만 봅니다. 기간 손실은 이익 난 날과 상쇄한 순손실, 연속 손실은 손실로 끝난 매매일 수입니다. 한도의 70% 이상이면 주황, 넘으면 빨강. 보유 종목 표의 "장기"를 체크한 종목은 계산에서 뺍니다(같은 종목 단타도 빠짐). 표시만 하고 주문은 막지 않습니다.</div>
+          <div class="hint">실현손익(확정된 매매 손익)만 봅니다. 기간 손실은 이익 난 날과 상쇄한 순손실, 연속 손실은 손실로 끝난 매도일이 이어진 횟수입니다(매수만 한 날은 세지 않음, 이익 난 매도일에서 0). 한도의 70% 이상이면 주황, 넘으면 빨강. 보유 종목 표의 "장기"를 체크한 종목은 계산에서 뺍니다(같은 종목 단타도 빠짐). 표시만 하고 주문은 막지 않습니다.</div>
         </details>
       </div>
       <div class="row" style="margin-bottom:12px;align-items:center">
@@ -3171,7 +3176,8 @@ function renderRealized(r){
 
 /* ===== 계좌 손실 차단 표시 =====
    계산(lgCalc 등)은 loss-guard.js. 표시만 하고 주문은 막지 않는다. "사라·팔라"는 쓰지 않는다.
-   - 설정 lossGuard {day,week,month,unit,streak,costIncl,long:{코드:이름}}. 한도는 처음에 비어 있음(끔)
+   - 설정 lossGuard {day,week,month,unit,streak,costIncl,long:{코드:이름}}. 기본 한도는 이번 달 1,000,000원·연속 손실 3번(LG_DEFAULT), 비우면 끔
+   - 한도에 닿으면 화면 맨 위 띠(lgTop)에도 한 줄 띄운다(모든 탭)
    - 종목별 실현손익 realizedByCode {at, from, rows} — 이번 달 1일과 이번 주 월요일 중 이른 날부터(lgFetchFrom)
    - % 한도 분모는 손익 요약의 순투입(renderPnl이 lgBase에 넣음). 아직 없으면 % 한도는 계산하지 않는다 */
 let lgCfg={...LG_DEFAULT,...JSON.parse(localStorage.getItem("lossGuard")||"{}")};
@@ -3223,7 +3229,7 @@ function renderLossGuard(){
   const whenTxt=fresh?`조회 ${when}`:(when?`오늘 조회 전 (마지막 ${when})`:"오늘 조회 전 — 위 불러오기");
   const head={off:"손실 한도 끔",nobase:"손실 한도 — 순투입을 아직 몰라 % 한도 계산 전",ok:"손실 한도 여유",near:"손실 한도 근접 — 한 번 더 확인",hit:"손실 한도 도달 — 오늘은 그만, 새 매매 보류"}[res.state];
   const fmt=it=>{
-    if(it.key==="streak")return `${it.label} ${it.loss}일${it.open?" 이상":""}${it.state==="off"?"":" / "+it.raw+"일"}`;
+    if(it.key==="streak")return `${it.label} ${it.loss}번${it.open?" 이상":""}${it.state==="off"?"":" / "+it.raw+"번"}`;
     const lim=it.state==="off"?"":it.state==="nobase"?` / ${it.raw}% (분모 없음)`:` / ${won(it.limit)}원${it.unit==="pct"?" ("+it.raw+"%)":""}`;
     return `${it.label} ${it.loss?"−":""}${won(it.loss)}원${lim}`;
   };
@@ -3232,6 +3238,10 @@ function renderLossGuard(){
   band.className="lg-band "+res.state+(fresh?"":" stale");
   line.innerHTML=`<span class="lg-head">${head}</span> <span class="hint" style="margin:0">${whenTxt} · 실현손익 기준 · 표시만, 주문은 막지 않음</span>${warn}<br>`
     +(res.state==="off"?'<span class="hint" style="margin:0">아래 "손실 한도 설정"에 값을 넣으면 켜집니다. </span>':"")+items;
+  const top=$("lgTop"), topTxt=lgTopText(res);
+  top.style.display=topTxt?"":"none";
+  top.className="lg-top"+(fresh?"":" stale");
+  top.innerHTML=topTxt?esc(topTxt)+` <span class="hint" style="margin:0">${whenTxt} · 표시만, 주문은 막지 않음</span>`:"";
   if(res.state==="off"){chip.style.display="none";return;}
   chip.style.display="";
   chip.className="lg-chip "+res.state+(fresh?"":" stale");
