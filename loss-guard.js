@@ -10,8 +10,34 @@
    브라우저에서는 최상위 선언이 그대로 전역이 되므로 이름을 바꾸면 index.html도 함께 고칠 것 */
 const LG_NEAR=0.7; // 한도의 70% 이상이면 근접(주황)
 // 기본 한도: 이번 달 실현손실 1,000,000원, 연속 손실 3번 (2026-12-05 주인 결정). 설정 칸에서 바꾸거나 비워 끈다
-const LG_DEFAULT={day:"",week:"",month:"1000000",unit:"won",streak:"3",costIncl:true,long:{}};
+// month·streak가 null이면 "기본값을 따름"(lgEffective), ""이면 주인이 비워 끈 것. 금액 기본값은 단위가 원일 때만 쓴다
+// v: 설정 형식 버전. v가 없는 저장값은 이 기능 이전 것이라 lgLoad가 한 번만 옮긴다
+const LG_VER=2, LG_MONTH_WON="1000000", LG_STREAK="3";
+const LG_DEFAULT={day:"",week:"",month:null,unit:"won",streak:null,costIncl:true,long:{},v:LG_VER};
+const LG_CODE_GAP_MS=10*60*1000; // 연속 손실용 3달치 종목별 손익은 최소 이 간격으로만 다시 받는다
 const LG_STREAK_MONTHS=3; // 연속 손실을 세려고 이만큼 앞부터 받는다(달을 넘겨 이어지는 손절)
+// 계산에 쓰는 설정: 기본값을 따르는 칸(null·없음)을 채운다. % 단위면 금액 기본값을 쓰지 않아 이번 달 칸은 꺼짐
+function lgEffective(cfg){
+  const c={...LG_DEFAULT,...cfg};
+  if(c.month==null)c.month=c.unit==="pct"?"":LG_MONTH_WON;
+  if(c.streak==null)c.streak=LG_STREAK;
+  return c;
+}
+// localStorage 원문 → 설정. 버전 표시 없는 옛 값의 빈 칸(이번 달은 원 단위일 때만)은 한 번만 기본값을 따르게 옮긴다
+// 돌려줌 {cfg, migrated} — migrated면 부르는 쪽이 저장해 다음부터 다시 옮기지 않게 한다
+function lgLoad(raw){
+  let o=null;
+  try{o=raw?JSON.parse(raw):null;}catch(e){o=null;}
+  if(!o||typeof o!=="object")return {cfg:{...LG_DEFAULT,long:{}},migrated:false};
+  const cfg={...LG_DEFAULT,...o,long:{...(o.long||{})}};
+  if(o.v)return {cfg,migrated:false};
+  if(!(parseFloat(o.month)>0)&&o.unit!=="pct")cfg.month=null;
+  if(!(parseFloat(o.streak)>0))cfg.streak=null;
+  cfg.v=LG_VER;
+  return {cfg,migrated:true};
+}
+// 종목별 손익을 지금 다시 받을지. 한 번도 안 받았으면(화면을 연 뒤 처음) 받는다
+const lgNeedCodes=(lastAt,now)=>!lastAt||now-lastAt>=LG_CODE_GAP_MS;
 // Date → "YYYYMMDD"(기기 시각 기준)
 function lgYmd(d){return d.getFullYear()+String(d.getMonth()+1).padStart(2,"0")+String(d.getDate()).padStart(2,"0");}
 function lgDate(ymd){return new Date(+ymd.slice(0,4),+ymd.slice(4,6)-1,+ymd.slice(6,8));}
@@ -45,7 +71,7 @@ function lgDayNet(rows,cfg){
 }
 // base = % 한도의 분모(순투입). 없으면 % 한도는 계산하지 못해 끔으로 본다
 function lgCalc(rows,cfg,today,base){
-  cfg={...LG_DEFAULT,...cfg};
+  cfg=lgEffective(cfg);
   const net=lgDayNet(rows,cfg), dates=Object.keys(net).filter(d=>d<=today).sort();
   const sumFrom=from=>dates.filter(d=>d>=from).reduce((s,d)=>s+net[d],0);
   const pct=cfg.unit==="pct";
@@ -89,4 +115,4 @@ function lgTopText(res){
   });
   return parts.length?"⏸ 새 매매 보류 표시: "+parts.join(" · "):"";
 }
-if(typeof module!=="undefined"&&module.exports)module.exports={LG_NEAR,LG_DEFAULT,LG_STREAK_MONTHS,lgYmd,lgMonday,lgFetchFrom,lgDaySell,lgDayNet,lgCalc,lgTopText};
+if(typeof module!=="undefined"&&module.exports)module.exports={LG_NEAR,LG_DEFAULT,LG_VER,LG_CODE_GAP_MS,LG_STREAK_MONTHS,lgEffective,lgLoad,lgNeedCodes,lgYmd,lgMonday,lgFetchFrom,lgDaySell,lgDayNet,lgCalc,lgTopText};

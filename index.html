@@ -909,7 +909,7 @@ function reloadAll(){
   fdLog=JSON.parse(localStorage.getItem("fdLog")||"[]");
   holdTargets=JSON.parse(localStorage.getItem("holdTargets")||"{}");
   realizedHist=JSON.parse(localStorage.getItem("realizedHist")||"{}");
-  lgCfg={...LG_DEFAULT,...JSON.parse(localStorage.getItem("lossGuard")||"{}")};
+  lgCfg=lgReadCfg();
   realizedByCode=JSON.parse(localStorage.getItem("realizedByCode")||"null");
   renderLgCfg(); renderLossGuard();
   workOverrides=JSON.parse(localStorage.getItem("workOverrides")||"{}");
@@ -3106,11 +3106,13 @@ async function refreshToday(){
 // KIS는 3개월 지난 행의 세금을 0으로 준다. 신선할 때 받은 값을 보존해 지나도 사라지지 않게 한다.
 let realizedHist=JSON.parse(localStorage.getItem("realizedHist")||"{}");
 // 실현손익을 받아 realizedHist에 병합·보존한다. 조회는 내 계좌 현황의 불러오기/자동갱신에 통합한다.
+// 손실 차단용 종목별 손익(3달치, 이번 달 합계·연속 손실 공용)은 같은 조회에 codeFrom을 붙여 받되,
+// 화면을 연 뒤 처음 한 번과 그 뒤 LG_CODE_GAP_MS(10분) 간격으로만 붙인다(자동 갱신 1분마다 3달치를 받지 않게)
 async function fetchRealizedRange(from,to){
-  const codeFrom=lgFetchFrom(lgYmd(new Date()));
-  const r=await kisFetch("?action=realized&from="+from+"&to="+to+"&codeFrom="+codeFrom).catch(()=>null);
+  const codes=lgNeedCodes(lgCodeAt,Date.now());
+  const r=await kisFetch("?action=realized&from="+from+"&to="+to+(codes?"&codeFrom="+lgFetchFrom(lgYmd(new Date())):"")).catch(()=>null);
   if(!r||r.error)return;
-  lgSaveRows(r);
+  if(codes&&lgSaveRows(r))lgCodeAt=Date.now();
   (r.days||[]).forEach(d=>{
     const p=realizedHist[d.date]||{};
     realizedHist[d.date]={realized:d.realized,fee:d.fee,sell:d.sell,tax:(d.tax>0?d.tax:(p.tax||0))};
@@ -3178,9 +3180,16 @@ function renderRealized(r){
    계산(lgCalc 등)은 loss-guard.js. 표시만 하고 주문은 막지 않는다. "사라·팔라"는 쓰지 않는다.
    - 설정 lossGuard {day,week,month,unit,streak,costIncl,long:{코드:이름}}. 기본 한도는 이번 달 1,000,000원·연속 손실 3번(LG_DEFAULT), 비우면 끔
    - 한도에 닿으면 화면 맨 위 띠(lgTop)에도 한 줄 띄운다(모든 탭)
-   - 종목별 실현손익 realizedByCode {at, from, rows} — 이번 달 1일과 이번 주 월요일 중 이른 날부터(lgFetchFrom)
+   - 종목별 실현손익 realizedByCode {at, from, rows} — 연속 손실용 3달 전 다음 날부터(lgFetchFrom). 받는 간격은 lgCodeAt(메모리, 10분)
+   - 설정은 lgLoad로 읽는다: 버전 없는 옛 값의 빈 칸은 한 번만 기본값을 따르게 옮기고 바로 저장. null 칸 = 기본값 따름(lgEffective)
    - % 한도 분모는 손익 요약의 순투입(renderPnl이 lgBase에 넣음). 아직 없으면 % 한도는 계산하지 않는다 */
-let lgCfg={...LG_DEFAULT,...JSON.parse(localStorage.getItem("lossGuard")||"{}")};
+function lgReadCfg(){
+  const r=lgLoad(localStorage.getItem("lossGuard"));
+  if(r.migrated)localStorage.setItem("lossGuard",JSON.stringify(r.cfg)); // 다음부터 다시 옮기지 않게(주인이 비운 칸은 그대로 꺼짐)
+  return r.cfg;
+}
+let lgCfg=lgReadCfg();
+let lgCodeAt=0; // 종목별 손익을 마지막으로 받은 시각(메모리). 0이면 화면을 연 뒤 아직 안 받음
 let realizedByCode=JSON.parse(localStorage.getItem("realizedByCode")||"null");
 let lgBase=null, lgPartial=null;
 function saveLg(){localStorage.setItem("lossGuard",JSON.stringify(lgCfg));autoSaveFile();}
@@ -3201,17 +3210,21 @@ function setLgLong(code,on){
   if(lastHoldings.length)showHoldings(lastHoldings);
 }
 // 서버 응답의 종목별 행을 저장한다. 일부 계좌가 실패하면 손실이 작게 보일 수 있어 이전 값을 두고 알린다
+// 저장했으면 true
 function lgSaveRows(r){
-  if(!r.byCode||r.byCodeErrors){lgPartial=r.byCodeErrors||["종목별 손익 없음"];renderLossGuard();return;}
+  if(!r.byCode||r.byCodeErrors){lgPartial=r.byCodeErrors||["종목별 손익 없음"];renderLossGuard();return false;}
   lgPartial=null;
   realizedByCode={at:new Date().toISOString(),from:r.byCodeFrom,rows:r.byCode};
   localStorage.setItem("realizedByCode",JSON.stringify(realizedByCode));
   autoSaveFile();
   renderLossGuard();
+  return true;
 }
+// 입력칸에는 실제 계산에 쓰는 값(기본값 포함)을 보인다
 function renderLgCfg(){
-  $("lgDay").value=lgCfg.day; $("lgWeek").value=lgCfg.week; $("lgMonth").value=lgCfg.month;
-  $("lgUnit").value=lgCfg.unit; $("lgStreak").value=lgCfg.streak; $("lgCost").checked=lgCfg.costIncl!==false;
+  const e=lgEffective(lgCfg);
+  $("lgDay").value=e.day; $("lgWeek").value=e.week; $("lgMonth").value=e.month;
+  $("lgUnit").value=e.unit; $("lgStreak").value=e.streak; $("lgCost").checked=lgCfg.costIncl!==false;
 }
 function renderLossGuard(){
   const won=n=>Math.round(n||0).toLocaleString("ko-KR");
@@ -5215,6 +5228,8 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)fdSync(tru
 watchCheckServer();
 // 매매 기록은 서버가 원본이라 열 때 한 번 조용히 받는다(투자팀이 적은 것 반영)
 jrLoad(true);
+// 손실 한도 띠는 모든 탭 맨 위에 뜨므로 열 때 한 번 실현손익(종목별 3달치 포함)을 조용히 받는다. 토큰이 없으면 건너뜀(토큰 칸을 띄우지 않게)
+if(typeof dashToken!=="undefined"&&dashToken){const t=lgYmd(new Date());fetchRealizedRange(t,t).catch(()=>{});}
 // 투자 의견도 서버가 원본. 다른 카드가 이 값을 쓰므로 받은 뒤 함께 다시 그린다(fmRenderAll)
 fmRender(); fmLoad(true);
 

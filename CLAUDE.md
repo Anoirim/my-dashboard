@@ -79,7 +79,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `eyeWaitSec`, `eyeGapSec`, `eyeAutoTimer` | 안약 연쇄 타이머 — 점안 후 눈 감는 시간(기본 130초), 약 사이 간격(기본 600초), 자동 시작 on/off |
 | `holdTargets` | 보유종목별 목표 입력(가격/%·수량) |
 | `realizedHist` | 일별 실현손익 보존본(KIS가 3개월 지난 행의 세금을 0으로 주기 때문) |
-| `lossGuard` | 손실 차단 표시 설정 `{day, week, month, unit("won"\|"pct"), streak(번), costIncl, long:{코드:이름}}`. 기본 한도는 이번 달 1,000,000원·연속 손실 3번(`LG_DEFAULT`, 2026-12-05 주인 결정), 비우면 끔. `long`은 보유종목 표 "장기" 체크 |
+| `lossGuard` | 손실 차단 표시 설정 `{day, week, month, unit("won"\|"pct"), streak(번), costIncl, long:{코드:이름}}`. 기본 한도는 이번 달 1,000,000원·연속 손실 3번(2026-12-05 주인 결정), 비우면 끔. `month`·`streak`가 null이면 기본값을 따름(`lgEffective`, % 단위면 이번 달 금액 기본값은 안 씀). `v`(버전)가 없는 옛 값의 빈 칸은 `lgLoad`가 한 번만 기본값을 따르게 옮긴다. `long`은 보유종목 표 "장기" 체크 |
 | `realizedByCode` | 손실 차단 계산용 종목별 실현손익 `{at(조회 시각), from, rows:[{date,code,name,realized,fee,tax,sell}]}`. 조회할 때마다 통째로 바뀜 |
 | `jrCache` | 매매 기록 서버 값의 마지막 사본 `{fills, pos, month, at}`. 보기·백업용이고 복원해도 서버에 올리지 않는다(서버가 원본) |
 | `fmCache` | 투자 의견 서버 값의 마지막 사본 `{data, at, months}`(최근 12개월). 보기·백업용이고 복원해도 서버에 올리지 않는다 |
@@ -288,7 +288,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 내 계좌 현황 맨 위 띠(`lgBand`)와 시초가 판정 카드 머리 칩(`lgChip`), 한도에 닿으면 화면 맨 위(모든 탭) 주황 띠(`lgTop`, 문구는 `lgTopText` — '⏸ 새 매매 보류 표시: …'). **표시만 하고 주문은 막지 않는다**, "사라·팔라"는 쓰지 않는다.
 
-- 기준은 실현손익만(평가손익 제외). 오늘·이번 주(월요일부터)·이번 달 손실 = 그 기간 순손익 합이 음수일 때의 크기(이익 난 날과 상쇄). 연속 손실 = 순손익이 음수인 매도일이 최근부터 몇 번(매도 없는 날 — 매수 수수료만 있는 날 포함 — 은 건너뛰되 월 합에는 넣음, 0원·이익인 매도일에서 끊김). 받은 기간 처음부터 전부 손실이면 "n번 이상". 달을 넘겨 이어지는 손절을 세려고 종목별 행은 3달 전 다음 날부터 받는다(`lgFetchFrom`, `LG_STREAK_MONTHS`). 실제 기록 시험은 `tests/loss-guard.test.js`
+- 기준은 실현손익만(평가손익 제외). 오늘·이번 주(월요일부터)·이번 달 손실 = 그 기간 순손익 합이 음수일 때의 크기(이익 난 날과 상쇄). 연속 손실 = 순손익이 음수인 매도일이 최근부터 몇 번(매도 없는 날 — 매수 수수료만 있는 날 포함 — 은 건너뛰되 월 합에는 넣음, 0원·이익인 매도일에서 끊김). 받은 기간 처음부터 전부 손실이면 "n번 이상". 달을 넘겨 이어지는 손절을 세려고 종목별 행은 3달 전 다음 날부터 받는다(`lgFetchFrom`, `LG_STREAK_MONTHS`). 이 3달치는 화면을 열 때 한 번(토큰 있을 때, 스크립트 맨 끝)과 그 뒤 10분(`LG_CODE_GAP_MS`, 메모리 `lgCodeAt`) 간격으로만 `codeFrom`을 붙여 받는다(1분 자동 갱신마다 받지 않음). 실제 기록 시험은 `tests/loss-guard.test.js`
 - 단계: 끔(한도 전부 비어 있음, 칩 숨김) / 여유 / 근접(한도의 70% `LG_NEAR`, 주황 "한 번 더 확인") / 도달(빨강 "오늘은 그만, 새 매매 보류"). 오늘 조회하지 않았으면 띠·칩을 회색으로 하고 마지막 조회 시각을 쓴다
 - % 단위 한도의 분모는 손익 요약 총수익률과 같은 순투입(`renderPnl`이 `lgBase`에 넣음). 불러오기 전에는 "계산 전"
 - 장기 보유: 보유종목 표 종목 칸의 "장기" 체크(종목코드 단위) → 모든 계산에서 뺀다(같은 종목 단타도 빠짐). 해제는 설정 칸의 목록 ×에서도 된다. 특정 종목을 코드에 넣지 않는다

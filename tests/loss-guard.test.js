@@ -1,7 +1,7 @@
 // 계좌 손실 차단 표시 계산(loss-guard.js) 단위 테스트. 실행: node tests/loss-guard.test.js
 // 종목코드는 가짜 값만 쓴다(000001 등)
 const assert = require("assert");
-const { lgMonday, lgFetchFrom, lgDayNet, lgCalc, lgTopText, LG_DEFAULT } = require("../loss-guard.js");
+const { lgMonday, lgFetchFrom, lgDayNet, lgCalc, lgTopText, lgEffective, lgLoad, lgNeedCodes, LG_CODE_GAP_MS, LG_DEFAULT } = require("../loss-guard.js");
 
 let n = 0;
 const t = (name, fn) => { fn(); n++; console.log("ok -", name); };
@@ -128,8 +128,71 @@ const real = [
 const onDay = (d) => lgCalc(real, { ...LG_DEFAULT }, d, null);
 
 t("기본 한도 = 이번 달 1,000,000원 · 연속 3번", () => {
-  assert.strictEqual(LG_DEFAULT.month, "1000000");
-  assert.strictEqual(LG_DEFAULT.streak, "3");
+  const e = lgEffective(LG_DEFAULT);
+  assert.strictEqual(e.month, "1000000");
+  assert.strictEqual(e.streak, "3");
+});
+
+// ===== 고침 1: 옛 빈 값 이전 =====
+t("이전: 버전 없는 옛 저장값의 빈 칸은 한 번만 기본값을 따름", () => {
+  const old = JSON.stringify({ day: "", week: "", month: "", unit: "won", streak: "", costIncl: true, long: { "000009": "가짜" } });
+  const { cfg, migrated } = lgLoad(old);
+  assert.strictEqual(migrated, true);
+  assert.strictEqual(cfg.v, 2);
+  assert.strictEqual(lgEffective(cfg).month, "1000000");
+  assert.strictEqual(lgEffective(cfg).streak, "3");
+  assert.deepStrictEqual(cfg.long, { "000009": "가짜" }); // 장기 체크는 그대로
+  // 실제 기록 06-01에 띠가 뜸
+  assert.ok(lgTopText(lgCalc(real, cfg, "20260601", null)).includes("손실 3번"));
+});
+
+t("이전: 옛 값에 주인이 넣은 한도는 그대로", () => {
+  const { cfg } = lgLoad(JSON.stringify({ month: "500000", unit: "won", streak: "5" }));
+  assert.strictEqual(lgEffective(cfg).month, "500000");
+  assert.strictEqual(lgEffective(cfg).streak, "5");
+});
+
+t("이전 뒤 주인이 일부러 비운 칸은 꺼진 채 유지", () => {
+  const { cfg } = lgLoad(JSON.stringify({ month: "", unit: "won", streak: "" }));
+  cfg.month = ""; cfg.streak = ""; // setLg가 빈 칸을 ""로 저장
+  const again = lgLoad(JSON.stringify(cfg)); // 다음에 열 때
+  assert.strictEqual(again.migrated, false);
+  assert.strictEqual(lgEffective(again.cfg).month, "");
+  assert.strictEqual(lgEffective(again.cfg).streak, "");
+  assert.strictEqual(lgCalc(real, again.cfg, "20260601", null).state, "off");
+});
+
+t("이전: 저장값 없음·깨진 값이면 기본값, 옮김 표시 없음", () => {
+  for (const raw of [null, "", "{깨짐"]) {
+    const { cfg, migrated } = lgLoad(raw);
+    assert.strictEqual(migrated, false);
+    assert.strictEqual(lgEffective(cfg).month, "1000000");
+  }
+});
+
+// ===== 고침 3: % 단위 =====
+t("% 단위면 금액 기본값을 쓰지 않음 (이번 달 칸 꺼짐, 연속은 그대로)", () => {
+  const e = lgEffective({ ...LG_DEFAULT, unit: "pct" });
+  assert.strictEqual(e.month, "");
+  assert.strictEqual(e.streak, "3");
+  const r = lgCalc(real, { ...LG_DEFAULT, unit: "pct" }, "20260527", 10000000);
+  assert.strictEqual(item(r, "month").state, "off");
+  // 옛 % 값의 빈 이번 달 칸은 이전에서도 채우지 않음
+  const { cfg } = lgLoad(JSON.stringify({ month: "", unit: "pct", streak: "" }));
+  assert.strictEqual(cfg.month, "");
+  assert.strictEqual(lgEffective({ ...cfg, unit: "won" }).month, ""); // 원으로 돌려도 비운 칸은 비운 채
+  // % 칸에 값을 넣으면 그 %로 계산
+  const r2 = lgCalc(real, { ...LG_DEFAULT, unit: "pct", month: "10" }, "20260527", 10000000);
+  assert.strictEqual(item(r2, "month").state, "hit"); // 1,400,231 ≥ 1,000,000(10%)
+});
+
+// ===== 고침 2: 조회 간격 =====
+t("종목별 손익 다시 받기: 화면 연 뒤 처음은 받고, 그 뒤 10분 안에는 안 받음", () => {
+  const now = 1_000_000_000;
+  assert.strictEqual(lgNeedCodes(0, now), true);
+  assert.strictEqual(lgNeedCodes(now - 60_000, now), false); // 1분 뒤 자동 갱신
+  assert.strictEqual(lgNeedCodes(now - LG_CODE_GAP_MS + 1, now), false);
+  assert.strictEqual(lgNeedCodes(now - LG_CODE_GAP_MS, now), true);
 });
 
 t("실제 기록 05-15: 띠 안 뜸 (월 −536,163 · 연속 1번, 수수료만 낸 날은 안 셈)", () => {
